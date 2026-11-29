@@ -20,15 +20,16 @@ Endpoints:
             shows, so it's a drop-in replacement for the slider-driven
             values once you're ready to wire it into schedule-service.
 
-Scheduling: the nightly proposal job (tomorrow's timetable) runs on its
-own every day at 23:00 Asia/Kolkata as long as this process is running -
-see app/self_scheduler.py. No external cron or Task Scheduler entry is
-needed. The mid-day re-forecast job is event-triggered instead (weather
-change / incident flag), so it's only reachable via
-POST /api/v1/forecast/reforecast, called from wherever those events
-already originate in your system.
+Scheduling: the nightly proposal job (service date TWO days ahead, i.e.
+today + 2 days in Asia/Kolkata) runs on its own every day at 23:00
+Asia/Kolkata as long as this process is running - see app/self_scheduler.py.
+No external cron or Task Scheduler entry is needed. The mid-day re-forecast
+job is event-triggered instead (weather change / incident flag), so it's
+only reachable via POST /api/v1/forecast/reforecast, called from wherever
+those events already originate in your system.
 """
 
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Optional
 
@@ -42,6 +43,17 @@ from app.predict import (
 from app.db import log_prediction, insert_actual, count_actuals, get_recent_actuals
 from app.scheduler_jobs import generate_nightly_schedule, reforecast_midday
 from app.security import GatewayHeaderAuthenticationMiddleware
+from app import self_scheduler
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    self_scheduler.start()
+    try:
+        yield
+    finally:
+        self_scheduler.stop()
+
 
 app = FastAPI(
     title="KMRL forecast-service",
@@ -50,6 +62,7 @@ app = FastAPI(
                 "behind the training set. Swap in real AFC data and retrain "
                 "before using this operationally.",
     version="0.1.0-synthetic",
+    lifespan=lifespan,
 )
 
 app.add_middleware(GatewayHeaderAuthenticationMiddleware)
@@ -93,7 +106,11 @@ class ActualsSubmitResponse(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "UP", "model": "xgboost-v0.1"}
+    return {
+        "status": "UP",
+        "model": "xgboost-v0.1",
+        "scheduler_running": self_scheduler.is_running(),
+    }
 
 @app.post("/api/v1/forecast/actuals", response_model=ActualsSubmitResponse)
 def submit_actual_ridership(record: ActualRidershipRecord):
@@ -173,13 +190,14 @@ class ReforecastRequest(BaseModel):
 @app.post("/api/v1/forecast/generate-daily-schedule")
 def trigger_nightly_schedule(request: NightlyScheduleRequest):
     """
-    Trigger point for tomorrow's proposed timetable. Nothing in this
-    service schedules itself — call this from an external trigger (Jenkins
-    nightly job, a cron hitting this endpoint, etc.), same as any other
-    scheduled task in this system. Every trip this produces lands as
-    PROPOSED in schedule-service and needs OC/SADA sign-off before
-    DynamicScheduleEngine will ever dispatch it — see
-    app/scheduler_jobs.py and app/schedule_client.py for the full chain.
+    Manual trigger point for the nightly proposed timetable (service date
+    TWO days ahead, i.e. today + 2 days in Asia/Kolkata). app/self_scheduler.py
+    also runs this automatically at 23:00 Asia/Kolkata while the service is
+    running; call this endpoint directly for an on-demand run or with
+    force=True to regenerate. Every trip this produces lands as PROPOSED in
+    schedule-service and needs OC/SADA sign-off before DynamicScheduleEngine
+    will ever dispatch it — see app/scheduler_jobs.py and
+    app/schedule_client.py for the full chain.
     """
     if request.weather not in WEATHER_OPTIONS:
         raise HTTPException(status_code=400, detail=f"weather must be one of {WEATHER_OPTIONS}")

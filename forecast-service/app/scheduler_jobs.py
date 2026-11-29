@@ -2,10 +2,11 @@
 app/scheduler_jobs.py
 
 The two entry points described in the integration plan:
-  1. generate_nightly_schedule()  - once per evening, proposes the whole
-     next day's timetable, replacing DataInitializerService's old
-     hardcoded-band cron (see that file's own docstring — it already
-     documents this handoff and says it must never run its own cron again).
+  1. generate_nightly_schedule()  - once per evening, proposes the timetable
+     TWO days ahead (today + 2 days in Asia/Kolkata), replacing
+     DataInitializerService's old hardcoded-band cron (see that file's own
+     docstring — it already documents this handoff and says it must never
+     run its own cron again).
   2. reforecast_midday(reason, ...) - re-run for the rest of today only,
      triggered by a weather change or an incident flag, same pattern as
      the AI Simulation sandbox's live sliders except the surge input is a
@@ -33,7 +34,8 @@ gets rejected server-side rather than silently double-booking a slot.
 """
 
 import logging
-from datetime import datetime, date, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.timetable_generator import generate_daily_trip_proposals
 from app.schedule_client import submit_proposal
@@ -43,6 +45,15 @@ log = logging.getLogger("forecast-service.scheduler_jobs")
 
 SOURCE_NIGHTLY = "AI_FORECAST"
 SOURCE_REFORECAST = "AI_REFORECAST"
+
+try:
+    IST_TZ = ZoneInfo("Asia/Kolkata")
+except ZoneInfoNotFoundError:
+    IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST_TZ)
 
 def _already_submitted(service_date: str, batch_tag: str) -> bool:
     db = get_db()
@@ -89,7 +100,7 @@ def generate_nightly_schedule(weather: str = "Clear", is_holiday: bool = False,
     earlier batch (schedule-service's own trip cancellation/approval flow
     owns that).
     """
-    target_date = (date.today() + timedelta(days=2)).isoformat()
+    target_date = (_now_ist().date() + timedelta(days=2)).isoformat()
     batch_tag = "NIGHTLY"
 
     if not force and _already_submitted(target_date, batch_tag):
@@ -122,12 +133,13 @@ def reforecast_midday(reason: str, weather: str = "Clear", incident: bool = Fals
     ran today, but it is NOT sent to schedule-service; the wire-level
     source is always the constant SOURCE_REFORECAST.
     """
-    today = date.today().isoformat()
+    now_ist = _now_ist()
+    today = now_ist.date().isoformat()
     batch_tag = f"REFORECAST:{reason}"
 
     trips = generate_daily_trip_proposals(today, weather=weather, incident=incident)
 
-    now_minutes = datetime.now().hour * 60 + datetime.now().minute
+    now_minutes = now_ist.hour * 60 + now_ist.minute
     remaining = [t for t in trips if t.start_minutes > now_minutes]
 
     submitted, failed = 0, 0
