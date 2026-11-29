@@ -123,7 +123,6 @@ services:
       MAIL_USERNAME: ${MAIL_USERNAME:-}
       MAIL_PASSWORD: ${MAIL_PASSWORD:-}
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-internal-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -149,7 +148,7 @@ services:
       SCHEDULE_SERVICE_URL: http://schedule-service:8086
       APPROVER_SERVICE_URL: http://approver-service:8088
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -173,7 +172,7 @@ services:
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -199,7 +198,7 @@ services:
       MAINTENANCE_SERVICE_URL: http://maintenance-service:8084
       FORECAST_SERVICE_URL: http://forecast-service:8002
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -222,8 +221,8 @@ services:
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-internal-secret-change-me}
-      USER_INTERNAL_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-internal-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      USER_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -272,7 +271,7 @@ services:
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy

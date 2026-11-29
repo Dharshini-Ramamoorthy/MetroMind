@@ -46,6 +46,24 @@ public class ScheduleService {
     @org.springframework.beans.factory.annotation.Autowired
     private TrainAssignmentService trainAssignmentService;
 
+    /**
+     * Distributed lock service (MongoDB-backed, in-memory fallback).
+     * Protects against concurrent schedule generation for the same date
+     * across multiple service instances. Within a single instance the
+     * per-date {@link java.util.concurrent.locks.ReentrantLock} inside
+     * {@link ScheduleGenerationLockService} already serialises threads;
+     * the MongoDB document extends that protection to multi-instance
+     * deployments.
+     *
+     * NOTE: In-memory locks do NOT protect multiple service instances.
+     * This MongoDB lock does, but it relies on a healthy MongoDB connection
+     * and cannot guarantee strict mutual exclusion under network partition
+     * or severe clock skew. For the current single-datacenter KMRL
+     * deployment this is an acceptable and practical trade-off.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ScheduleGenerationLockService generationLockService;
+
     private final java.util.concurrent.locks.ReentrantLock scheduleLock = new java.util.concurrent.locks.ReentrantLock();
     private final java.util.concurrent.ConcurrentMap<String, java.util.concurrent.locks.ReentrantLock> dateGenerationLocks =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -110,16 +128,30 @@ public class ScheduleService {
             throw new IllegalArgumentException("Cannot generate schedule for past date: " + serviceDate);
         }
 
-        // Serialize concurrent generation requests for the same serviceDate from the first DB read
-        // through draft activation so simultaneous requests never duplicate or overwrite each other.
+        // 1. In-memory per-date ReentrantLock serializes concurrent threads within a single instance.
+        //    Note: In-memory locks do NOT protect multiple service instances.
         java.util.concurrent.locks.ReentrantLock dateLock =
                 dateGenerationLocks.computeIfAbsent(serviceDate, k -> new java.util.concurrent.locks.ReentrantLock());
         dateLock.lock();
+        String holderId = java.util.UUID.randomUUID().toString();
+        boolean distributedAcquired = false;
         try {
+            // 2. MongoDB-backed distributed lock protects across multiple service instances.
+            if (generationLockService != null) {
+                distributedAcquired = generationLockService.tryLock(serviceDate, holderId);
+                if (!distributedAcquired) {
+                    log.warn("generateFullDayScheduleForDate: distributed lock for {} already held by another instance — " +
+                            "skipping concurrent generation to avoid duplicate.", serviceDate);
+                    return java.util.Collections.emptyList();
+                }
+            }
             trainAssignmentService.clearCache();
             return generateFullDayScheduleLocked(serviceDate, date, triggeredBy, totalStart);
         } finally {
             trainAssignmentService.clearCache();
+            if (distributedAcquired && generationLockService != null) {
+                generationLockService.unlock(serviceDate, holderId);
+            }
             dateLock.unlock();
         }
     }

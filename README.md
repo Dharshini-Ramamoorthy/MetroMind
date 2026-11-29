@@ -37,9 +37,9 @@ MetroMind/
 
 ### Backend (Spring Boot & FastAPI Microservices)
 - **Service Discovery & Gateway:** Centralized registration via Netflix Eureka (`8761`) and routing/JWT validation at `api-gateway` (`8080`).
-- **Role-Based Access Control (RBAC):** Internal gateway secret (`X-Gateway-Secret`) and forwarded identity headers (`X-User-Id`, `X-User-Role`) across `SADA`, `OC`, `MDS`, and `USER` roles.
-- **Schedule Generation & Safety Validation:** Headway floor, track/platform occupancy, turnaround, and maintenance-ticket exclusion checks with draft-and-activate regeneration and per-date locking.
-- **Demand Forecasting (Synthetic-Trained XGBoost):** `forecast-service` generates 30-minute corridor demand profiles and schedules nightly (`23:00 Asia/Kolkata`, 2-day lead time) via APScheduler; `schedule-service` falls back visibly (`FALLBACK_HEURISTIC`) when `forecast-service` is unreachable.
+- **Role-Based Access Control (RBAC):** Single shared internal secret (`GATEWAY_INTERNAL_SECRET` sent via `X-Gateway-Secret`) and forwarded identity headers (`X-User-Id`, `X-User-Role`) across `SADA`, `OC`, `MDS`, `USER`, and `SYSTEM` roles.
+- **Schedule Generation & Safety Validation:** Headway floor, track/platform occupancy, turnaround, and maintenance-ticket exclusion checks with draft-and-activate regeneration, per-date in-memory `ReentrantLock`, and a MongoDB-backed distributed lock (`schedule_generation_locks` with TTL expiry and holder-scoped release). Note: the MongoDB lock protects multi-instance deployments in normal operation, though it does not guarantee strict mutual exclusion under network partition or severe clock skew.
+- **Demand Forecasting (Synthetic-Trained XGBoost):** `forecast-service` generates 30-minute corridor demand profiles and schedules nightly (`23:00 Asia/Kolkata`, 2-day lead time) via APScheduler with per-trip submission tracking (partial failures are retried without re-submitting already-accepted trips, and `reforecast_midday` guards against duplicate complete batches); `schedule-service` falls back visibly (`FALLBACK_HEURISTIC`) when `forecast-service` is unreachable.
 - **Circuit Breakers & Resilience:** Resilience4j circuit breakers and retries for inter-service calls.
 
 ### Frontend (React + Vite)

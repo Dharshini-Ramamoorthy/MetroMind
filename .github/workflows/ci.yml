@@ -39,11 +39,21 @@ jobs:
 
       - name: Build and test ${{ matrix.service }}
         working-directory: ${{ matrix.service }}
-        run: ./mvnw -B test
+        # -B: batch mode (no colour/progress)
+        # --no-transfer-progress: suppress download progress spam
+        # Surefire argLine for Mockito inline mocking on JDK 17+ is configured
+        # in each service's pom.xml <maven-surefire-plugin> configuration.
+        run: ./mvnw -B --no-transfer-progress test
 
   forecast-service:
     name: Test Python Forecast Service
     runs-on: ubuntu-latest
+    env:
+      # Prevent the APScheduler background thread from starting during tests.
+      ENABLE_SELF_SCHEDULER: "false"
+      # No real MongoDB or schedule-service in CI — tests use mocks.
+      SCHEDULE_SERVICE_URL: "http://localhost:8086"
+      GATEWAY_INTERNAL_SECRET: "ci-test-secret"
     steps:
       - uses: actions/checkout@v4
 
@@ -77,8 +87,10 @@ jobs:
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install dependencies and build
+      - name: Install dependencies
         working-directory: frontend
-        run: |
-          npm ci
-          npm run build
+        run: npm ci
+
+      - name: Build
+        working-directory: frontend
+        run: npm run build
