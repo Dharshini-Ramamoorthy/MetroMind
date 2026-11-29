@@ -40,10 +40,15 @@ public class ApproverServiceImpl implements ApproverService {
     public ApproverServiceImpl(
             ApprovalTaskRepository taskRepository,
             ApprovalHistoryRepository historyRepository,
-            @LoadBalanced RestClient.Builder restClientBuilder) {
+            @LoadBalanced RestClient.Builder restClientBuilder,
+            @Value("${approver.security.gateway-secret:local-dev-secret-change-me}") String gatewaySecret) {
         this.taskRepository = taskRepository;
         this.historyRepository = historyRepository;
-        this.loadBalancedRestClient = restClientBuilder.build();
+        RestClient.Builder builder = restClientBuilder;
+        if (gatewaySecret != null && !gatewaySecret.isBlank()) {
+            builder = builder.defaultHeader("X-Gateway-Secret", gatewaySecret);
+        }
+        this.loadBalancedRestClient = builder.build();
     }
 
     private String normalizeRole(String role) {

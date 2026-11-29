@@ -55,9 +55,14 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     public MaintenanceServiceImpl(
             MaintenanceRepository maintenanceRepository,
             @LoadBalanced RestClient.Builder restClientBuilder,
-            @Value("${maintenance.cof.upload-dir:./cof-uploads}") String uploadDirPath) {
+            @Value("${maintenance.cof.upload-dir:./cof-uploads}") String uploadDirPath,
+            @Value("${maintenance.security.gateway-secret:local-dev-secret-change-me}") String gatewaySecret) {
         this.maintenanceRepository = maintenanceRepository;
-        this.loadBalancedRestClient = restClientBuilder.build();
+        RestClient.Builder builder = restClientBuilder;
+        if (gatewaySecret != null && !gatewaySecret.isBlank()) {
+            builder = builder.defaultHeader("X-Gateway-Secret", gatewaySecret);
+        }
+        this.loadBalancedRestClient = builder.build();
         this.uploadDir = Paths.get(uploadDirPath).toAbsolutePath().normalize();
         try { Files.createDirectories(this.uploadDir); }
         catch (IOException e) { throw new IllegalStateException("Could not create CoF upload directory: " + this.uploadDir, e); }

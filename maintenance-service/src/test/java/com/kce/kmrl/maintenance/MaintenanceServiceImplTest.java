@@ -44,7 +44,7 @@ class MaintenanceServiceImplTest {
     void setUp() {
         repository = Mockito.mock(MaintenanceRepository.class);
         RestClient.Builder restClientBuilder = RestClient.builder();
-        service = new MaintenanceServiceImpl(repository, restClientBuilder, cofUploadDir.toString());
+        service = new MaintenanceServiceImpl(repository, restClientBuilder, cofUploadDir.toString(), "");
     }
 
     private MultipartFile validCofDocument() {

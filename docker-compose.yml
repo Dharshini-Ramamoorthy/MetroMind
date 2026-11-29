@@ -85,8 +85,9 @@ services:
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FORECAST_SERVICE_URL: http://forecast-service:8002
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      JWT_SECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250655368566D5971}
     depends_on:
-
       eureka-server:
         condition: service_healthy
     networks:
@@ -111,6 +112,8 @@ services:
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       APPROVER_SERVICE_URL: http://approver-service:8088
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-internal-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -132,6 +135,11 @@ services:
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/kmrl_fleet_db
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+      MAINTENANCE_SERVICE_URL: http://maintenance-service:8084
+      SCHEDULE_SERVICE_URL: http://schedule-service:8086
+      APPROVER_SERVICE_URL: http://approver-service:8088
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -153,6 +161,9 @@ services:
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/maintenance_db
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+      FLEET_SERVICE_URL: http://fleet-service:8085
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -174,6 +185,11 @@ services:
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/kmrl_schedule_db
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+      FLEET_SERVICE_URL: http://fleet-service:8085
+      MAINTENANCE_SERVICE_URL: http://maintenance-service:8084
+      FORECAST_SERVICE_URL: http://forecast-service:8002
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -195,6 +211,9 @@ services:
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/maintenance_db
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-internal-secret-change-me}
+      USER_INTERNAL_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-internal-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -216,6 +235,11 @@ services:
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/alert_db
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+      FLEET_SERVICE_URL: http://fleet-service:8085
+      SCHEDULE_SERVICE_URL: http://schedule-service:8086
+      MAINTENANCE_SERVICE_URL: http://maintenance-service:8084
+      APPROVER_SERVICE_URL: http://approver-service:8088
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -237,6 +261,8 @@ services:
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/reports_db
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-secret-change-me}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -258,6 +284,8 @@ services:
       - "8002:8002"
     environment:
       MONGO_URI: mongodb://mongodb:27017/kmrl_forecast_db
+      SCHEDULE_SERVICE_URL: http://schedule-service:8086
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
     depends_on:
       mongodb:
         condition: service_healthy

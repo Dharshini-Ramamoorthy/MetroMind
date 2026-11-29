@@ -9,3 +9,5 @@ pydantic>=2.0
 pymongo>=4.6
 requests>=2.31
 apscheduler>=3.10
+gymnasium
+stable-baselines3

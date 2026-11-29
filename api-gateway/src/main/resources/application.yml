@@ -9,9 +9,11 @@ spring:
       globalcors:
         cors-configurations:
           '[/**]':
-            allowedOrigins:
-              - "http://localhost:5173"
-              - "http://localhost:3000"
+            allowedOriginPatterns:
+              - "http://localhost:*"
+              - "https://*.vercel.app"
+              - "https://*.netlify.app"
+              - "*"
             allowedMethods: "*"
             allowedHeaders: "*"
             allowCredentials: true
@@ -186,9 +188,9 @@ resilience4j:
       approverServiceCB:
         timeout-duration: 15s
 
-gateway.internal-secret: ${GATEWAY_INTERNAL_SECRET}
+gateway.internal-secret: ${GATEWAY_INTERNAL_SECRET:local-dev-secret-change-me}
 
-jwt.secret: ${JWT_SECRET}
+jwt.secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250655368566D5971}
 
 management:
   endpoints:

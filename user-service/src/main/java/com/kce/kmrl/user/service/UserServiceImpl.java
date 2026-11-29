@@ -61,6 +61,9 @@ public class UserServiceImpl implements UserService {
     @Value("${approver.service.url:http://approver-service:8088}")
     private String approverServiceUrl;
 
+    @Value("${user.security.gateway-secret:${GATEWAY_INTERNAL_SECRET:}}")
+    private String gatewaySecret;
+
     @Value("${app.frontend-url:http://localhost:5173}")
     private String defaultFrontendUrl;
 
@@ -175,6 +178,9 @@ public class UserServiceImpl implements UserService {
             headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
             headers.set("X-User-Id", "user-service");
             headers.set("X-User-Role", "SYSTEM");
+            if (gatewaySecret != null && !gatewaySecret.isBlank()) {
+                headers.set("X-Gateway-Secret", gatewaySecret);
+            }
             HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, headers);
 
             ResponseEntity<Map> response = restTemplate.postForEntity(approverServiceUrl + "/api/approver/tasks/submit", entity, Map.class);
