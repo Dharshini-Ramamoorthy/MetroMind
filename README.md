@@ -1,98 +1,89 @@
-# MetroMind KMRL — Enterprise Metro Rail Management System
+# MetroMind KMRL — Train Induction Planning & Scheduling System
 
 [![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.3.4-6DB33F?style=for-the-badge&logo=spring-boot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![Spring Cloud](https://img.shields.io/badge/Spring_Cloud-2023.0.3-6DB33F?style=for-the-badge&logo=spring&logoColor=white)](https://spring.io/projects/spring-cloud)
 [![React](https://img.shields.io/badge/React-18.3.1-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://reactjs.org/)
-[![Vite](https://img.shields.io/badge/Vite-6.3.5-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev/)
+[![Vite](https://img.shields.io/badge/Vite-6.1.0-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev/)
 [![Java](https://img.shields.io/badge/Java-17-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white)](https://www.oracle.com/java/)
 
-MetroMind KMRL is an integrated, enterprise-grade metro rail operations management platform for Kochi Metro Rail Limited (KMRL). It combines a Spring Cloud microservices backend with a modern React frontend for real-time train tracking, AI schedule generation, fleet health indexing, maintenance workflow approvals, and automated alert management.
+MetroMind KMRL is a **train induction planning, scheduling, and fleet-planning decision-support system** for Kochi Metro Rail Limited (KMRL). It combines a Spring Cloud microservices backend, a FastAPI/XGBoost demand-forecasting service, and a React operations planning dashboard to assist Operations Controllers (OC), Maintenance Depot Supervisors (MDS), and System Approvers (SADA) with timetable drafting, train-to-trip assignment, fitness/maintenance gating, and multi-level approval workflows.
+
+> **Scope Note:** MetroMind is a **planning and decision-support platform**, not a live wayside signalling, CBTC, or real-time GPS train-control system. Demand forecasts are currently trained on synthetic ridership data (`forecast-service/generate_synthetic_data.py`), and `forecast-service/headway_drl.py` is a standalone PPO reinforcement-learning prototype kept separate from the active XGBoost/schedule pipeline.
 
 ---
 
-## 🏗️ Repository Architecture
+## 🏗️ Repository Architecture & Ports
+
+Ports below match [docker-compose.yml](docker-compose.yml):
 
 ```text
-kmrl_backend/
-├── api-gateway/            # Spring Cloud Gateway (Port 8080) - Entrypoint & JWT Auth
+MetroMind/
+├── api-gateway/            # Spring Cloud Gateway (Port 8080) - Routing, CORS & JWT Auth
 ├── eureka-server/          # Netflix Eureka Service Registry (Port 8761)
-├── user-service/           # User authentication & RBAC management (Port 8081)
-├── schedule-service/       # Dynamic timetable & train assignment engine (Port 8082)
-├── report-service/         # Operational metrics & network performance reports (Port 8083)
-├── fleet-service/          # Train set health, mileage & yard management (Port 8084)
-├── maintenance-service/    # Maintenance tickets, inspections & fitness (Port 8085)
-├── alert-service/          # Real-time rule engine & audit logging (Port 8086)
-├── approver-service/       # Multi-level approval workflows (Port 8087)
-├── forecast-service/       # Passenger demand forecasting engine (Port 8088)
-└── frontend/               # React 18 + Vite + Tailwind CSS Operations Dashboard
+├── user-service/           # User authentication & RBAC management (Port 8081, Oracle DB)
+├── alert-service/          # Alert polling & audit logging (Port 8082, MongoDB alert_db)
+├── report-service/         # Operational metrics & summary reports (Port 8083, MongoDB reports_db)
+├── maintenance-service/    # Maintenance tickets, CoF & fitness gating (Port 8084, MongoDB maintenance_db)
+├── fleet-service/          # Train set health, mileage & yard management (Port 8085, MongoDB kmrl_fleet_db)
+├── schedule-service/       # Timetable generation, safety validation & assignment (Port 8086, MongoDB kmrl_schedule_db)
+├── approver-service/       # Multi-level approval workflows (Port 8088, MongoDB kmrl_approver_db)
+├── forecast-service/       # FastAPI + XGBoost demand forecasting (Port 8002, MongoDB kmrl_forecast_db)
+└── frontend/               # React 18 + Vite + Tailwind CSS Planning Dashboard (Port 5173 / 80)
 ```
 
 ---
 
 ## 🚀 Key Features
 
-### Backend (Spring Boot Microservices)
-- **Service Discovery:** Centralized registration via Netflix Eureka Server.
-- **API Gateway:** Centralized routing, rate limiting, and JWT authentication.
-- **Role-Based Access Control (RBAC):** Gateway header enforcement (`X-User-Id`, `X-User-Role`, `X-Gateway-Secret`) across SADA, OC, MDS, and Approver roles.
-- **Circuit Breakers & Resilience:** Integrated Resilience4j fault tolerance and automated fallbacks across inter-service calls.
-- **Database Persistence:** JPA/Hibernate persistence with Oracle Database and MongoDB integration.
+### Backend (Spring Boot & FastAPI Microservices)
+- **Service Discovery & Gateway:** Centralized registration via Netflix Eureka (`8761`) and routing/JWT validation at `api-gateway` (`8080`).
+- **Role-Based Access Control (RBAC):** Internal gateway secret (`X-Gateway-Secret`) and forwarded identity headers (`X-User-Id`, `X-User-Role`) across `SADA`, `OC`, `MDS`, and `USER` roles.
+- **Schedule Generation & Safety Validation:** Headway floor, track/platform occupancy, turnaround, and maintenance-ticket exclusion checks with draft-and-activate regeneration and per-date locking.
+- **Demand Forecasting (Synthetic-Trained XGBoost):** `forecast-service` generates 30-minute corridor demand profiles and schedules nightly (`23:00 Asia/Kolkata`, 2-day lead time) via APScheduler; `schedule-service` falls back visibly (`FALLBACK_HEURISTIC`) when `forecast-service` is unreachable.
+- **Circuit Breakers & Resilience:** Resilience4j circuit breakers and retries for inter-service calls.
 
 ### Frontend (React + Vite)
-- **AI Schedule Simulation:** Visual timetable generator and passenger load optimization.
-- **Fleet Health Indexing:** Live status cards for all train sets (Ready, Maintenance, Standby, Withdrawn).
-- **Approver Panel:** Actionable approval queue for high-priority operational decisions.
-- **Real-Time Alerts:** Live alert notifications with severity tagging and resolution controls.
+- **Schedule Planning & Simulation:** Full-day timetable generation, manual trip proposals, and approval submission.
+- **Fleet & Maintenance Management:** Train readiness status (`IN_SERVICE`, `STANDBY`, `IN_MAINTENANCE`), mileage balancing, and Certificate of Fitness (CoF) workflows.
+- **Approver Panel:** Approval queue for schedule proposals, registration requests, and fleet overrides.
+- **Alerts & Reports:** Operational alert drawer and fleet/schedule summary reports.
 
 ---
 
 ## ⚙️ Getting Started
 
 ### Prerequisites
-- **Java OpenJDK 17+**
-- **Maven 3.8+**
-- **Node.js 18+ (Node 20 LTS recommended)**
-- **Docker & Docker Compose** (Optional for containerized startup)
+- **Docker & Docker Compose** (Recommended)
+- Or for local development: **Java OpenJDK 17+**, **Maven 3.8+**, **Python 3.11+**, **Node.js 20 LTS**, **MongoDB 7**, and **Oracle Free / XE**.
 
----
+### Option 1: Docker Compose (Recommended)
 
-### Running the Microservices Backend
-
-1. Start Service Registry:
+1. Copy the environment template and set your secrets:
    ```bash
-   cd eureka-server
-   ..\mvnw.cmd spring-boot:run
+   cp .env.example .env
    ```
-2. Start API Gateway & Microservices:
+2. Start all services:
    ```bash
-   cd api-gateway
-   ..\mvnw.cmd spring-boot:run
+   docker compose up -d --build
    ```
+3. Access the UI at `http://localhost:5173` (or `http://localhost:80`) and API Gateway at `http://localhost:8080`.
 
----
+### Option 2: Running Individual Services Locally
 
-### Running the Frontend Dashboard
-
-1. Navigate to the `frontend` directory:
-   ```bash
-   cd frontend
-   ```
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-3. Start development server:
-   ```bash
-   npm run dev
-   ```
-   Access the dashboard at `http://localhost:5173`.
-
----
-
-## 🐳 Docker Deployment
-
-To launch all infrastructure services and microservices together using Docker Compose:
-
-```bash
-docker-compose up -d --build
-```
+- **Java services:**
+  ```powershell
+  cd schedule-service
+  .\mvnw.cmd spring-boot:run
+  ```
+- **Forecast service:**
+  ```powershell
+  cd forecast-service
+  pip install -r requirements.txt
+  uvicorn app.main:app --host 0.0.0.0 --port 8002
+  ```
+- **Frontend:**
+  ```powershell
+  cd frontend
+  npm install
+  npm run dev
+  ```
