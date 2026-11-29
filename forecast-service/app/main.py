@@ -90,6 +90,7 @@ class ScheduleResponse(BaseModel):
     recommended_fleet_size: int
     estimated_capacity_pct: int
     data_source: str = "SYNTHETIC — see generate_synthetic_data.py"
+    is_fallback: bool = False
 
 class ActualRidershipRecord(BaseModel):
     timestamp: str
@@ -241,7 +242,15 @@ def get_schedule_recommendation(
     peak_key = max(corridor, key=corridor.get)
     peak_demand = corridor[peak_key]
 
-    schedule = demand_to_schedule(peak_demand, weather, incident)
+    schedule = demand_to_schedule(
+        peak_demand,
+        weather,
+        incident,
+        day_of_week=dt.weekday(),
+        is_holiday=is_holiday,
+        special_event=special_event,
+        corridor_demand=corridor,
+    )
 
     return ScheduleResponse(
         timestamp=timestamp, weather=weather, is_holiday=is_holiday, incident=incident,

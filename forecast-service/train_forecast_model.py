@@ -22,9 +22,7 @@ import joblib
 import numpy as np
 import pandas as pd
 from xgboost import XGBRegressor
-from sklearn.model_selection import train_test_split
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.inspection import permutation_importance
 
 DATA_PATH = "data/synthetic_ridership.csv"
 MODEL_PATH = "models/demand_model.joblib"
@@ -36,6 +34,9 @@ TARGET_COL = "passenger_count"
 
 def load_and_prepare():
     df = pd.read_csv(DATA_PATH, low_memory=False)
+    if "timestamp" in df.columns:
+        df["_ts"] = pd.to_datetime(df["timestamp"], errors="coerce")
+        df = df.sort_values("_ts").reset_index(drop=True)
 
     df_enc = pd.get_dummies(df, columns=CATEGORICAL_COLS, prefix=CATEGORICAL_COLS)
 
@@ -46,16 +47,27 @@ def load_and_prepare():
 
     X = df_enc[feature_cols]
     y = df_enc[TARGET_COL]
-    return X, y, feature_cols
+    timestamps = df["_ts"] if "_ts" in df.columns else None
+    return X, y, feature_cols, timestamps
+
+def chronological_split(X, y, timestamps=None, test_fraction: float = 0.2):
+    """Split time-series data chronologically so future timestamps are never leaked into training."""
+    split_idx = int(len(X) * (1.0 - test_fraction))
+    if timestamps is not None and len(timestamps) == len(X):
+        cutoff_ts = timestamps.iloc[split_idx]
+        train_mask = timestamps < cutoff_ts
+        test_mask = ~train_mask
+        if train_mask.any() and test_mask.any():
+            return X[train_mask], X[test_mask], y[train_mask], y[test_mask], str(cutoff_ts)
+    return X.iloc[:split_idx], X.iloc[split_idx:], y.iloc[:split_idx], y.iloc[split_idx:], f"row_index_{split_idx}"
 
 def main():
-    print("Loading data...")
-    X, y, feature_cols = load_and_prepare()
+    print("Loading SYNTHETIC training data (not real KMRL AFC data)...")
+    X, y, feature_cols, timestamps = load_and_prepare()
     print(f"Rows: {len(X):,}  Features: {len(feature_cols)}")
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42
-    )
+    X_train, X_test, y_train, y_test, split_cutoff = chronological_split(X, y, timestamps, test_fraction=0.2)
+    print(f"Chronological split at {split_cutoff}: train={len(X_train):,}, test={len(X_test):,}")
 
     print("Training XGBRegressor...")
     model = XGBRegressor(
@@ -101,6 +113,10 @@ def main():
 
     metrics = {
         "model": "XGBRegressor",
+        "training_data_type": "SYNTHETIC",
+        "dataset_path": DATA_PATH,
+        "split_strategy": "chronological_80_20",
+        "split_cutoff": split_cutoff,
         "mae": mae,
         "rmse": rmse,
         "r2": r2,

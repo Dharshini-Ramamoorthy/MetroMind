@@ -77,15 +77,36 @@ ROUND_TRIP_MINUTES = 96
 TARGET_LOAD_FACTOR = 0.85
 
 def demand_to_schedule(peak_station_demand: float, weather: str, incident: bool = False,
-                       day_of_week: int = 0, is_holiday: bool = False, special_event: bool = False) -> dict:
+                       day_of_week: int = 0, is_holiday: bool = False, special_event: bool = False,
+                       corridor_demand: dict | None = None) -> dict:
+    """
+    Convert predicted passenger demand into headway & fleet recommendations.
+
+    When `corridor_demand` (a mapping of `<station>_<direction> -> predicted_count`)
+    is provided, aggregates the actual station-level predictions per direction
+    (taking the dominant UP/DOWN corridor load, or total corridor demand) instead
+    of relying on the simplistic `peak_station_demand * 5.0` multiplier, and avoids
+    re-applying a manual day_multiplier on top of XGBoost's own calendar features.
+    """
     is_sunday = (day_of_week == 6)
     is_saturday = (day_of_week == 5)
 
-    day_multiplier = 1.40 if special_event else (0.80 if is_sunday else (0.92 if is_saturday else (0.85 if is_holiday else 1.0)))
-    corridor_hourly_demand = max(50.0, float(peak_station_demand * 5.0 * day_multiplier))
+    if corridor_demand:
+        up_total = sum(float(v) for k, v in corridor_demand.items() if k.endswith("_UP"))
+        down_total = sum(float(v) for k, v in corridor_demand.items() if k.endswith("_DOWN"))
+        directional_peak = max(up_total, down_total)
+        corridor_total = sum(float(v) for v in corridor_demand.values())
+        # Use aggregated corridor demand across stations (directional peak * 2 directions,
+        # bounded by actual corridor total) rather than peak_station * 5.
+        aggregated = max(directional_peak * 1.5, corridor_total)
+        corridor_hourly_demand = max(50.0, aggregated)
+        surge = max(0.50, min(2.5, float(peak_station_demand) / 450.0))
+    else:
+        day_multiplier = 1.40 if special_event else (0.80 if is_sunday else (0.92 if is_saturday else (0.85 if is_holiday else 1.0)))
+        corridor_hourly_demand = max(50.0, float(peak_station_demand * 5.0 * day_multiplier))
+        surge = max(0.50, min(2.5, (peak_station_demand * day_multiplier) / 450.0))
 
     is_peak = corridor_hourly_demand >= (2200.0 if is_sunday else 2500.0) or peak_station_demand >= 480.0
-    surge = max(0.50, min(2.5, (peak_station_demand * day_multiplier) / 450.0))
 
     weather_coef = {"Clear": 1.0, "Wet Rails": 1.10, "Heavy Monsoon": 1.25}.get(weather, 1.0)
     incident_delay_sec = 120 if incident else 0
@@ -153,21 +174,37 @@ def predict_daily_profile(weather: str, service_date: datetime, is_holiday: bool
     df = pd.DataFrame(rows, columns=feature_cols)
     preds = model.predict(df)
 
+    station_direction_keys = [f"{s}_{d}" for s in STATIONS for d in DIRECTIONS]
     idx = 0
     results = []
     for m, iso_ts, dow in slot_metadata:
-        slot_preds = preds[idx:idx + 10]
-        idx += 10
-        peak_demand = max(0.0, float(max(slot_preds)))
-        sched = demand_to_schedule(peak_demand, weather, incident, day_of_week=dow, is_holiday=is_holiday, special_event=special_event)
+        slot_preds = preds[idx:idx + len(station_direction_keys)]
+        idx += len(station_direction_keys)
+        corridor_map = {
+            k: max(0.0, float(v))
+            for k, v in zip(station_direction_keys, slot_preds)
+        }
+        peak_station_key = max(corridor_map, key=corridor_map.get)
+        peak_demand = corridor_map[peak_station_key]
+        sched = demand_to_schedule(
+            peak_demand,
+            weather,
+            incident,
+            day_of_week=dow,
+            is_holiday=is_holiday,
+            special_event=special_event,
+            corridor_demand=corridor_map,
+        )
         results.append({
             "start_minute": m,
             "timestamp": iso_ts,
             "weather": weather,
             "is_holiday": is_holiday,
             "incident": incident,
+            "peak_station": peak_station_key,
             "peak_demand": round(peak_demand, 1),
-            "data_source": "XGBOOST_VECTORIZED",
+            "data_source": "SYNTHETIC_XGBOOST_VECTORIZED",
+            "is_fallback": False,
             **sched
         })
 

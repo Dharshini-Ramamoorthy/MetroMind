@@ -116,7 +116,8 @@ public class ForecastClient {
         r.setPeakDemand(demand);
         r.setPredictedSurgeMultiplier(surge);
         r.setEstimatedCapacityPct((int) Math.min(100, Math.round((demand / (3600.0 / headway * 900)) * 100)));
-        r.setDataSource("AI_PROFILE_SYNTHESIZER");
+        r.setDataSource("FALLBACK_HEURISTIC");
+        r.setFallbackUsed(true);
         return r;
     }
 
@@ -176,6 +177,8 @@ public class ForecastClient {
                     if (slot.get("peak_station") != null) {
                         r.setPeakStation(String.valueOf(slot.get("peak_station")));
                     }
+                    Object fallbackFlag = slot.get("is_fallback");
+                    r.setFallbackUsed(fallbackFlag instanceof Boolean && (Boolean) fallbackFlag);
                     r.setDataSource(String.valueOf(slot.getOrDefault("data_source", "DAILY_PROFILE")));
                     map.put(startMin, r);
                 }
@@ -183,7 +186,8 @@ public class ForecastClient {
                 return map;
             }
         } catch (Exception ex) {
-            log.warn("Remote forecast API unavailable ({}) — generating AI day-of-week profile directly.", ex.getMessage());
+            log.warn("FALLBACK ACTIVE: Remote forecast-service unavailable ({}) — using static day-of-week heuristic instead of XGBoost predictions.",
+                    ex.getMessage());
         }
 
         java.util.Map<Integer, ForecastScheduleResponse> fallbackMap = new java.util.LinkedHashMap<>();

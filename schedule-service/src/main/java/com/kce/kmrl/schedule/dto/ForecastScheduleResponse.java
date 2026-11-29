@@ -48,6 +48,10 @@ public class ForecastScheduleResponse {
     @com.fasterxml.jackson.annotation.JsonAlias("dataSource")
     private String dataSource;
 
+    @com.fasterxml.jackson.annotation.JsonProperty("is_fallback")
+    @com.fasterxml.jackson.annotation.JsonAlias("fallbackUsed")
+    private boolean fallbackUsed;
+
     public ForecastScheduleResponse() {}
 
     public String getTimestamp() { return timestamp; }
@@ -74,4 +78,6 @@ public class ForecastScheduleResponse {
     public void setEstimatedCapacityPct(int estimatedCapacityPct) { this.estimatedCapacityPct = estimatedCapacityPct; }
     public String getDataSource() { return dataSource; }
     public void setDataSource(String dataSource) { this.dataSource = dataSource; }
+    public boolean isFallbackUsed() { return fallbackUsed; }
+    public void setFallbackUsed(boolean fallbackUsed) { this.fallbackUsed = fallbackUsed; }
 }
