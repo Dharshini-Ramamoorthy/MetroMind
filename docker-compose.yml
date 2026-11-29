@@ -10,12 +10,15 @@ services:
     restart: unless-stopped
     ports:
       - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-example}
     volumes:
       - mongo_data:/data/db
     networks:
       - kmrl-network
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      test: ["CMD", "mongosh", "--quiet", "-u", "${MONGO_INITDB_ROOT_USERNAME:-root}", "-p", "${MONGO_INITDB_ROOT_PASSWORD:-example}", "--authenticationDatabase", "admin", "--eval", "db.adminCommand('ping')"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -28,9 +31,9 @@ services:
     ports:
       - "1521:1521"
     environment:
-      ORACLE_PASSWORD: admin
-      APP_USER: system
-      APP_USER_PASSWORD: admin
+      ORACLE_PASSWORD: ${ORACLE_SYSTEM_PASSWORD:-admin}
+      APP_USER: ${ORACLE_USER:-system}
+      APP_USER_PASSWORD: ${ORACLE_PASSWORD:-admin}
     volumes:
       - oracle_data:/opt/oracle/oradata
     networks:
@@ -85,6 +88,7 @@ services:
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FORECAST_SERVICE_URL: http://forecast-service:8002
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
       JWT_SECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250655368566D5971}
     depends_on:
@@ -107,11 +111,17 @@ services:
     environment:
       SERVER_PORT: 8081
       SPRING_DATASOURCE_URL: jdbc:oracle:thin:@oracle-db:1521/FREEPDB1
-      SPRING_DATASOURCE_USERNAME: system
-      SPRING_DATASOURCE_PASSWORD: admin
+      SPRING_DATASOURCE_USERNAME: ${ORACLE_USER:-system}
+      SPRING_DATASOURCE_PASSWORD: ${ORACLE_PASSWORD:-admin}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       APPROVER_SERVICE_URL: http://approver-service:8088
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      JWT_SECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250655368566D5971}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
       INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-local-dev-internal-secret-change-me}
     depends_on:
@@ -132,7 +142,7 @@ services:
       - "8085:8085"
     environment:
       SERVER_PORT: 8085
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/kmrl_fleet_db
+      SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_fleet_db?authSource=admin
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       MAINTENANCE_SERVICE_URL: http://maintenance-service:8084
@@ -158,7 +168,7 @@ services:
       - "8084:8084"
     environment:
       SERVER_PORT: 8084
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/maintenance_db
+      SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/maintenance_db?authSource=admin
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
@@ -182,7 +192,7 @@ services:
       - "8086:8086"
     environment:
       SERVER_PORT: 8086
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/kmrl_schedule_db
+      SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_schedule_db?authSource=admin
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
@@ -208,7 +218,7 @@ services:
       - "8088:8088"
     environment:
       SERVER_PORT: 8088
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/maintenance_db
+      SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_approver_db?authSource=admin
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
@@ -232,7 +242,7 @@ services:
       - "8082:8082"
     environment:
       SERVER_PORT: 8082
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/alert_db
+      SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/alert_db?authSource=admin
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
@@ -258,7 +268,7 @@ services:
       - "8083:8083"
     environment:
       SERVER_PORT: 8083
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/reports_db
+      SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/reports_db?authSource=admin
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
@@ -283,7 +293,7 @@ services:
     ports:
       - "8002:8002"
     environment:
-      MONGO_URI: mongodb://mongodb:27017/kmrl_forecast_db
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_forecast_db?authSource=admin
       SCHEDULE_SERVICE_URL: http://schedule-service:8086
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
     depends_on:

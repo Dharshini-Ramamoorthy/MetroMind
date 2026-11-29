@@ -10,11 +10,20 @@ spring:
         cors-configurations:
           '[/**]':
             allowedOriginPatterns:
-              - "http://localhost:*"
+              - "http://localhost:5173"
+              - "http://localhost:3000"
+              - "http://localhost:80"
+              - "http://localhost"
+              - "${FRONTEND_URL:http://localhost:5173}"
               - "https://*.vercel.app"
               - "https://*.netlify.app"
-              - "*"
-            allowedMethods: "*"
+            allowedMethods:
+              - GET
+              - POST
+              - PUT
+              - PATCH
+              - DELETE
+              - OPTIONS
             allowedHeaders: "*"
             allowCredentials: true
       routes:
