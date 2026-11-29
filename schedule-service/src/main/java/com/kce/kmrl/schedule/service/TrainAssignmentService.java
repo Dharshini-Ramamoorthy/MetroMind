@@ -25,8 +25,12 @@ public class TrainAssignmentService {
     @Value("${schedule.min-reserve-trains:2}")
     private int minReserveTrains;
 
+    @Value("${schedule.total-fleet-size:0}")
+    private int configuredTotalFleetSize;
+
     private final ThreadLocal<Map<String, Boolean>> availabilityCache = ThreadLocal.withInitial(HashMap::new);
     private final ThreadLocal<Map<String, Boolean>> maintBlockCache = ThreadLocal.withInitial(HashMap::new);
+    private final ThreadLocal<Integer> totalFleetCache = new ThreadLocal<>();
 
     public TrainAssignmentService(ResilientFleetClient fleetClient, ResilientMaintenanceClient maintenanceClient, ScheduleSafetyValidator safetyValidator) {
         this.fleetClient = fleetClient;
@@ -37,6 +41,7 @@ public class TrainAssignmentService {
     public void clearCache() {
         availabilityCache.remove();
         maintBlockCache.remove();
+        totalFleetCache.remove();
     }
 
     public TrainAssetDto findSafeTrain(ScheduleTrip trip, List<ScheduleTrip> dayTrips, List<TrainAssetDto> candidatePool, StringBuilder resultReason) {
@@ -67,11 +72,11 @@ public class TrainAssignmentService {
             return null;
         }
 
-        long totalFleet = 25;
         long operational = candidatePool.stream()
                 .filter(t -> t != null && !"IN_MAINTENANCE".equalsIgnoreCase(t.getStatus()))
                 .count();
-        double maintenancePct = (totalFleet - operational) / (double) totalFleet;
+        long totalFleet = resolveTotalFleetCount(operational);
+        double maintenancePct = totalFleet > 0 ? Math.max(0.0, (totalFleet - operational) / (double) totalFleet) : 0.0;
 
         int startM = trip.getStartMinutes();
         boolean isPeak = (startM >= 7 * 60 && startM < 10 * 60 + 30)
@@ -207,6 +212,24 @@ public class TrainAssignmentService {
 
             return score;
         })).orElse(null);
+    }
+
+    private long resolveTotalFleetCount(long operationalFallback) {
+        if (configuredTotalFleetSize > 0) {
+            return configuredTotalFleetSize;
+        }
+        Integer cached = totalFleetCache.get();
+        if (cached == null) {
+            int fetched = 0;
+            try {
+                fetched = fleetClient.getTotalFleetCount();
+            } catch (Exception e) {
+                log.warn("Failed to query total fleet count from fleet-service: {}", e.getMessage());
+            }
+            cached = fetched > 0 ? fetched : (int) Math.max(1L, operationalFallback);
+            totalFleetCache.set(cached);
+        }
+        return cached;
     }
 
     private boolean matchesTrainIdentifier(ScheduleTrip trip, String trainId) {

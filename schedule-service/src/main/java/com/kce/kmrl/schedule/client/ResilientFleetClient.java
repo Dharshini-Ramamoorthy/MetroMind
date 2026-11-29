@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -99,6 +100,26 @@ public class ResilientFleetClient {
         if (trains == null || trains.isEmpty()) return Collections.emptyList();
         Set<String> activeTickets = maintenanceClient.findTrainsWithActiveTickets();
         return filterOutMaintenance(trains, activeTickets);
+    }
+
+    @Retry(name = "fleetService")
+    @CircuitBreaker(name = "fleetService", fallbackMethod = "fallbackGetTotalFleetCount")
+    public int getTotalFleetCount() {
+        List<TrackGroupDto> groups = fleetClient.getYardTracks();
+        if (groups == null || groups.isEmpty()) {
+            return 0;
+        }
+        return (int) groups.stream()
+                .filter(g -> g.getTrains() != null)
+                .flatMap(g -> g.getTrains().stream())
+                .filter(Objects::nonNull)
+                .count();
+    }
+
+    private int fallbackGetTotalFleetCount(Throwable ex) {
+        log.warn("[FLEET] Unable to determine total fleet count ({}): {}. Falling back to 0.",
+                ex.getClass().getSimpleName(), ex.getMessage());
+        return 0;
     }
 
     @Retry(name = "fleetService")

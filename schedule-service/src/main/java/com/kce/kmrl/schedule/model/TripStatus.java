@@ -2,6 +2,7 @@ package com.kce.kmrl.schedule.model;
 
 public enum TripStatus {
 
+    DRAFT,
     PROPOSED,
     ACTIVE,
     COMPLETED,
