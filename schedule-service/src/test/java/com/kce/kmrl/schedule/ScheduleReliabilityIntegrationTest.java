@@ -3,6 +3,7 @@ package com.kce.kmrl.schedule;
 import com.kce.kmrl.schedule.client.ForecastClient;
 import com.kce.kmrl.schedule.client.ResilientFleetClient;
 import com.kce.kmrl.schedule.client.ResilientMaintenanceClient;
+import com.kce.kmrl.schedule.client.ResilientMaintenanceClient.MaintenanceCheckResult;
 import com.kce.kmrl.schedule.dto.ForecastScheduleResponse;
 import com.kce.kmrl.schedule.dto.TrainAssetDto;
 import com.kce.kmrl.schedule.model.ScheduleTrip;
@@ -168,6 +169,8 @@ class ScheduleReliabilityIntegrationTest {
         when(fleetClient.getAvailableTrains()).thenReturn(buildFleet(14));
         when(fleetClient.getTotalFleetCount()).thenReturn(14);
         when(maintenanceClient.findTrainsWithActiveTickets(futureDate)).thenReturn(Set.of("TS-14"));
+        when(maintenanceClient.fetchActiveMaintenanceTrains(futureDate))
+                .thenReturn(MaintenanceCheckResult.available(Set.of("TS-14")));
         when(maintenanceClient.hasOpenTicket(anyString(), any(), eq(futureDate))).thenReturn(false);
         when(forecastClient.getDailyProfile(any(), anyBoolean(), anyBoolean(), anyString()))
                 .thenReturn(buildForecastSlots(false));
@@ -202,6 +205,8 @@ class ScheduleReliabilityIntegrationTest {
 
         when(fleetClient.getAvailableTrains()).thenReturn(Collections.emptyList());
         when(fleetClient.getStandbyTrains()).thenReturn(Collections.emptyList());
+        when(maintenanceClient.fetchActiveMaintenanceTrains(futureDate))
+                .thenReturn(MaintenanceCheckResult.available(Collections.emptySet()));
 
         assertThrows(IllegalStateException.class,
                 () -> scheduleService.generateFullDayScheduleForDate(futureDate, "OC"));
@@ -237,6 +242,8 @@ class ScheduleReliabilityIntegrationTest {
         when(fleetClient.getAvailableTrains()).thenReturn(buildFleet(12));
         when(fleetClient.getTotalFleetCount()).thenReturn(12);
         when(maintenanceClient.findTrainsWithActiveTickets(futureDate)).thenReturn(Collections.emptySet());
+        when(maintenanceClient.fetchActiveMaintenanceTrains(futureDate))
+                .thenReturn(MaintenanceCheckResult.available(Collections.emptySet()));
         when(maintenanceClient.hasOpenTicket(anyString(), any(), eq(futureDate))).thenReturn(false);
         when(forecastClient.getDailyProfile(any(), anyBoolean(), anyBoolean(), anyString()))
                 .thenReturn(buildForecastSlots(true));
@@ -259,6 +266,8 @@ class ScheduleReliabilityIntegrationTest {
         when(fleetClient.getAvailableTrains()).thenReturn(buildFleet(14));
         when(fleetClient.getTotalFleetCount()).thenReturn(14);
         when(maintenanceClient.findTrainsWithActiveTickets(futureDate)).thenReturn(Collections.emptySet());
+        when(maintenanceClient.fetchActiveMaintenanceTrains(futureDate))
+                .thenReturn(MaintenanceCheckResult.available(Collections.emptySet()));
         when(maintenanceClient.hasOpenTicket(anyString(), any(), eq(futureDate))).thenReturn(false);
         when(forecastClient.getDailyProfile(any(), anyBoolean(), anyBoolean(), anyString()))
                 .thenReturn(buildForecastSlots(false));

@@ -3,16 +3,19 @@ package com.kce.kmrl.schedule.service;
 import com.kce.kmrl.schedule.client.ResilientFleetClient;
 import com.kce.kmrl.schedule.client.ForecastClient;
 import com.kce.kmrl.schedule.client.ResilientMaintenanceClient;
+import com.kce.kmrl.schedule.client.ResilientMaintenanceClient.MaintenanceCheckResult;
 import com.kce.kmrl.schedule.dto.ForecastScheduleResponse;
 import com.kce.kmrl.schedule.dto.AdjustTripRequest;
 import com.kce.kmrl.schedule.dto.ProposeTripRequest;
 import com.kce.kmrl.schedule.dto.StatusUpdateRequest;
 import com.kce.kmrl.schedule.dto.TrainAssetDto;
 import com.kce.kmrl.schedule.dto.WithdrawTrainResponse;
+import com.kce.kmrl.schedule.exception.DependentServiceUnavailableException;
 import com.kce.kmrl.schedule.model.ScheduleTrip;
 import com.kce.kmrl.schedule.model.TripStatus;
 import com.kce.kmrl.schedule.repository.ScheduleTripRepository;
 import com.kce.kmrl.schedule.util.TimeUtil;
+import com.kce.kmrl.schedule.util.TrainIdUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -61,7 +64,7 @@ public class ScheduleService {
      * or severe clock skew. For the current single-datacenter KMRL
      * deployment this is an acceptable and practical trade-off.
      */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.beans.factory.annotation.Autowired
     private ScheduleGenerationLockService generationLockService;
 
     private final java.util.concurrent.locks.ReentrantLock scheduleLock = new java.util.concurrent.locks.ReentrantLock();
@@ -128,28 +131,28 @@ public class ScheduleService {
             throw new IllegalArgumentException("Cannot generate schedule for past date: " + serviceDate);
         }
 
+        if (generationLockService == null) {
+            throw new IllegalStateException("ScheduleGenerationLockService is required for schedule generation.");
+        }
+
         // 1. In-memory per-date ReentrantLock serializes concurrent threads within a single instance.
-        //    Note: In-memory locks do NOT protect multiple service instances.
+        // 2. MongoDB-backed distributed lock protects across multiple service instances.
         java.util.concurrent.locks.ReentrantLock dateLock =
                 dateGenerationLocks.computeIfAbsent(serviceDate, k -> new java.util.concurrent.locks.ReentrantLock());
         dateLock.lock();
         String holderId = java.util.UUID.randomUUID().toString();
         boolean distributedAcquired = false;
         try {
-            // 2. MongoDB-backed distributed lock protects across multiple service instances.
-            if (generationLockService != null) {
-                distributedAcquired = generationLockService.tryLock(serviceDate, holderId);
-                if (!distributedAcquired) {
-                    log.warn("generateFullDayScheduleForDate: distributed lock for {} already held by another instance — " +
-                            "skipping concurrent generation to avoid duplicate.", serviceDate);
-                    return java.util.Collections.emptyList();
-                }
+            distributedAcquired = generationLockService.tryLock(serviceDate, holderId);
+            if (!distributedAcquired) {
+                throw new IllegalStateException(
+                        "Schedule generation for " + serviceDate + " is already in progress on another instance.");
             }
             trainAssignmentService.clearCache();
             return generateFullDayScheduleLocked(serviceDate, date, triggeredBy, totalStart);
         } finally {
             trainAssignmentService.clearCache();
-            if (distributedAcquired && generationLockService != null) {
+            if (distributedAcquired) {
                 generationLockService.unlock(serviceDate, holderId);
             }
             dateLock.unlock();
@@ -196,44 +199,8 @@ public class ScheduleService {
         final int DAY_END = TimeUtil.SERVICE_END_MIN;
 
         long t = System.currentTimeMillis();
-        List<TrainAssetDto> rawFleet = fleetClient.getAvailableTrains();
-        if (rawFleet == null || rawFleet.isEmpty()) {
-            log.warn("getAvailableTrains() returned empty; attempting fallback to getStandbyTrains().");
-            rawFleet = fleetClient.getStandbyTrains();
-        }
-        Set<String> blockedForServiceDate = maintenanceClient.findTrainsWithActiveTickets(serviceDate);
-
-        List<TrainAssetDto> candidatePool = (rawFleet != null ? rawFleet : new ArrayList<TrainAssetDto>()).stream()
-                .filter(tr -> tr != null && tr.getId() != null)
-                .filter(tr -> !"IN_MAINTENANCE".equalsIgnoreCase(tr.getStatus()))
-                .filter(tr -> {
-                    String tid = tr.getId().trim().toUpperCase();
-                    String tnum = tr.getTrainNumber() != null ? tr.getTrainNumber().trim().toUpperCase() : "";
-                    boolean isBlocked = blockedForServiceDate.contains(tid) || blockedForServiceDate.contains(tnum);
-                    if (isBlocked) {
-                        log.info("Train {} excluded from candidate pool for date {} because of scheduled/active maintenance.",
-                                hasText(tnum) ? tnum : tid, serviceDate);
-                    }
-                    return !isBlocked;
-                })
-                .collect(Collectors.toList());
-
-        long inServiceCount = (rawFleet != null ? rawFleet : Collections.<TrainAssetDto>emptyList()).stream()
-                .filter(tr -> tr != null && "IN_SERVICE".equalsIgnoreCase(tr.getStatus()))
-                .count();
-        long standbyCount = (rawFleet != null ? rawFleet : Collections.<TrainAssetDto>emptyList()).stream()
-                .filter(tr -> tr != null && "STANDBY".equalsIgnoreCase(tr.getStatus()))
-                .count();
-        long excludedCount = (rawFleet != null ? rawFleet : Collections.<TrainAssetDto>emptyList()).size() - candidatePool.size();
-
-        log.info("[SCHEDULE] fleet-service returned {} trains for serviceDate={}", rawFleet != null ? rawFleet.size() : 0, serviceDate);
-        log.info("[SCHEDULE] Total fleet = {}, Maintenance excluded = {}, IN_SERVICE = {}, STANDBY = {}, Candidate pool = {}",
-                rawFleet != null ? rawFleet.size() : 0, excludedCount, inServiceCount, standbyCount, candidatePool.size());
-        log.info("FLEET TIME = {} ms ({} candidate trains)", System.currentTimeMillis() - t, candidatePool.size());
-
-        if (candidatePool.isEmpty()) {
-            throw new IllegalStateException("No available trains returned from fleet-service. Existing schedule preserved.");
-        }
+        List<TrainAssetDto> candidatePool = buildVerifiedCandidatePool(serviceDate);
+        log.info("FLEET TIME = {} ms ({} verified candidate trains)", System.currentTimeMillis() - t, candidatePool.size());
 
         candidatePool.sort(Comparator.comparingLong(train -> train.getTotalMileageKm() != null ? train.getTotalMileageKm().longValue() : 0L));
 
@@ -654,19 +621,39 @@ public class ScheduleService {
             log.info("DB SAVE TIME = {} ms ({} new, {} preserved)", System.currentTimeMillis() - t, newTrips.size(), preservedTrips.size());
 
             if (isToday) {
+                List<String> updatedToInService = new ArrayList<>();
+                String failedTrainId = null;
+
                 for (TrainAssetDto train : activePool) {
-                    try {
-                        fleetClient.updateTrainStatus(train.getId(), "IN_SERVICE");
-                    } catch (Exception e) {
-                        log.warn("Failed to update train {} status to IN_SERVICE: {}", train.getId(), e.getMessage());
+                    if (fleetClient.updateTrainStatus(train.getId(), "IN_SERVICE")) {
+                        updatedToInService.add(train.getId());
+                    } else {
+                        failedTrainId = train.getId();
+                        break;
                     }
                 }
-                for (TrainAssetDto train : yardReserveFleet) {
-                    try {
-                        fleetClient.updateTrainStatus(train.getId(), "STANDBY");
-                    } catch (Exception e) {
-                        log.warn("Failed to update train {} status to STANDBY: {}", train.getId(), e.getMessage());
+                if (failedTrainId == null) {
+                    for (TrainAssetDto train : yardReserveFleet) {
+                        if (!fleetClient.updateTrainStatus(train.getId(), "STANDBY")) {
+                            failedTrainId = train.getId();
+                            break;
+                        }
                     }
+                }
+                if (failedTrainId != null) {
+                    log.error("Fleet status synchronization failed for train {} during today's schedule activation ({}); rolling back generated trips.",
+                            failedTrainId, serviceDate);
+                    for (String tid : updatedToInService) {
+                        fleetClient.updateTrainStatus(tid, "STANDBY");
+                    }
+                    if (!newTrips.isEmpty()) {
+                        tripRepository.deleteAll(newTrips);
+                    }
+                    if (!obsoleteTrips.isEmpty()) {
+                        tripRepository.saveAll(obsoleteTrips);
+                    }
+                    throw new DependentServiceUnavailableException(
+                            "Schedule generation aborted: fleet-service failed to synchronize train " + failedTrainId + ".");
                 }
             }
 
@@ -800,20 +787,34 @@ public class ScheduleService {
     }
 
     public ScheduleTrip proposeTrip(ProposeTripRequest request) {
+        return proposeTrip(request, "OC");
+    }
+
+    public ScheduleTrip proposeTrip(ProposeTripRequest request, String callerRole) {
         scheduleLock.lock();
         try {
             trainAssignmentService.clearCache();
-            if (!hasText(request.getServiceDate())) {
+            if (request == null || !hasText(request.getServiceDate())) {
                 throw new IllegalArgumentException("serviceDate cannot be null or blank");
+            }
+            if (!hasText(request.getTripCode())) {
+                throw new IllegalArgumentException("tripCode cannot be null or blank");
             }
 
             String serviceDate = request.getServiceDate().trim();
-            LocalDate requestedServiceDate = LocalDate.parse(serviceDate);
+            LocalDate requestedServiceDate;
+            try {
+                requestedServiceDate = LocalDate.parse(serviceDate);
+            } catch (Exception ex) {
+                throw new IllegalArgumentException("serviceDate must be yyyy-MM-dd.");
+            }
             if (requestedServiceDate.isBefore(TimeUtil.todayDate())) {
                 throw new IllegalArgumentException("serviceDate cannot be in the past");
             }
 
-            if (!hasText(request.getAssignedTrainId())) {
+            String cleanRole = hasText(callerRole) ? callerRole.trim().toUpperCase(Locale.ENGLISH).replace("ROLE_", "") : "OC";
+            boolean isSystemCaller = "SYSTEM".equals(cleanRole);
+            if (!hasText(request.getAssignedTrainId()) && !isSystemCaller) {
                 throw new IllegalArgumentException("Cannot schedule trip: A specific Train Set ID must be provided.");
             }
 
@@ -839,85 +840,80 @@ public class ScheduleService {
             String routeName = hasText(request.getRouteName()) ? request.getRouteName().trim() : ROUTE_A;
 
             List<ScheduleTrip> dayTrips = tripRepository.findByServiceDate(serviceDate);
-            List<TrainAssetDto> rawFleet = fleetClient.getAvailableTrains();
-        if (rawFleet == null || rawFleet.isEmpty()) {
-            log.warn("getAvailableTrains() returned empty; attempting fallback to getStandbyTrains().");
-            rawFleet = fleetClient.getStandbyTrains();
-        }
-            Set<String> blockedForServiceDate = maintenanceClient.findTrainsWithActiveTickets(serviceDate);
+            List<TrainAssetDto> candidatePool = buildVerifiedCandidatePool(serviceDate);
 
-            List<TrainAssetDto> candidatePool = (rawFleet != null ? rawFleet : new ArrayList<TrainAssetDto>()).stream()
-                    .filter(tr -> tr != null && tr.getId() != null)
-                    .filter(tr -> !"IN_MAINTENANCE".equalsIgnoreCase(tr.getStatus()))
-                    .filter(tr -> {
-                        String tid = tr.getId().trim().toUpperCase();
-                        String tnum = tr.getTrainNumber() != null ? tr.getTrainNumber().trim().toUpperCase() : "";
-                        boolean isBlocked = blockedForServiceDate.contains(tid) || blockedForServiceDate.contains(tnum);
-                        return !isBlocked;
-                    })
-                    .collect(Collectors.toList());
-
-            String targetTrainId = normalizeTrainId(request.getAssignedTrainId());
-            TrainAssetDto foundTrain = candidatePool.stream()
-                    .filter(t -> t.getId().equalsIgnoreCase(targetTrainId))
-                    .findFirst()
-                    .orElse(null);
-
-            if (foundTrain == null) {
-                throw new IllegalArgumentException("Cannot schedule trip: Requested train " + targetTrainId + " is unavailable, in maintenance, or does not exist.");
-            }
-            final TrainAssetDto requestedTrain = foundTrain;
-
-            String id = "TR-" + serviceDate + "-" + request.getTripCode() + "-" + UUID.randomUUID().toString().substring(0, 8);
+            String id = "TR-" + serviceDate + "-" + request.getTripCode().trim() + "-" + UUID.randomUUID().toString().substring(0, 8);
             ScheduleTrip trip = new ScheduleTrip();
             trip.setId(id);
-            trip.setTripCode(request.getTripCode());
+            trip.setTripCode(request.getTripCode().trim());
             trip.setRouteName(routeName);
             trip.setStartTime(startTime);
             trip.setEndTime(endTime);
             trip.setStartMinutes(startMinutes);
             trip.setEndMinutes(endMinutes);
             trip.setServiceDate(serviceDate);
-            trip.setSource(hasText(request.getSource()) ? request.getSource().toUpperCase() : "MANUAL");
-            trip.setChangedBy("MANUAL");
+            trip.setSource(hasText(request.getSource()) ? request.getSource().trim().toUpperCase(Locale.ENGLISH) : (isSystemCaller ? "AI_FORECAST" : "MANUAL"));
+            trip.setChangedBy(isSystemCaller ? "SYSTEM" : "MANUAL");
             trip.setChangedAt(Instant.now());
 
             StringBuilder timingRejectReason = new StringBuilder();
             boolean timingSafe = safetyValidator.validateHeadways(trip, dayTrips, timingRejectReason) &&
                                  safetyValidator.validateTrackOccupancy(trip, dayTrips, timingRejectReason);
-
             if (!timingSafe) {
                 throw new IllegalArgumentException("Cannot schedule trip: " + timingRejectReason.toString());
             }
 
-            StringBuilder trainRejectReason = new StringBuilder();
-            boolean available = fleetClient.checkTrainAvailability(requestedTrain.getId(), startTime, endTime);
-            if (!available) {
-                throw new IllegalArgumentException("Cannot schedule trip: Fleet Service reports train " + targetTrainId + " is not operational or has active maintenance tickets.");
-            }
+            final TrainAssetDto requestedTrain;
+            if (hasText(request.getAssignedTrainId())) {
+                String targetTrainId = normalizeTrainId(request.getAssignedTrainId());
+                TrainAssetDto foundTrain = candidatePool.stream()
+                        .filter(t -> t.getId().equalsIgnoreCase(targetTrainId))
+                        .findFirst()
+                        .orElse(null);
 
-            List<ScheduleTrip> trainTrips = dayTrips.stream()
-                    .filter(t -> matchesTrainIdentifier(t, requestedTrain.getId()))
-                    .filter(t -> t.getStatus() != TripStatus.CANCELLED && t.getStatus() != TripStatus.MISSED)
-                    .collect(Collectors.toList());
+                if (foundTrain == null) {
+                    throw new IllegalArgumentException("Cannot schedule trip: Requested train " + targetTrainId + " is unavailable, in maintenance, or does not exist.");
+                }
 
-            if (!safetyValidator.validateTrainTurnaroundAndOverlap(trip, trainTrips, trainRejectReason)) {
-                throw new IllegalArgumentException("Cannot schedule trip: " + trainRejectReason.toString());
-            }
+                StringBuilder trainRejectReason = new StringBuilder();
+                if (!fleetClient.checkTrainAvailability(foundTrain.getId(), startTime, endTime)) {
+                    throw new IllegalArgumentException("Cannot schedule trip: Fleet Service reports train " + targetTrainId + " is not operational or has active maintenance tickets.");
+                }
 
-            if (!safetyValidator.validateTrainDirectionContinuity(trip, trainTrips, trainRejectReason)) {
-                throw new IllegalArgumentException("Cannot schedule trip: " + trainRejectReason.toString());
-            }
+                List<ScheduleTrip> trainTrips = dayTrips.stream()
+                        .filter(t -> TrainIdUtil.matchesTrainIdentifier(t, foundTrain.getId()))
+                        .filter(t -> t.getStatus() != TripStatus.CANCELLED && t.getStatus() != TripStatus.MISSED)
+                        .collect(Collectors.toList());
 
-            trip.setAssignedTrainId(requestedTrain.getId());
-            trip.setAssignedTrainName(requestedTrain.getTrainNumber() != null ? requestedTrain.getTrainNumber() : requestedTrain.getId());
+                if (!safetyValidator.validateTrainTurnaroundAndOverlap(trip, trainTrips, trainRejectReason)) {
+                    throw new IllegalArgumentException("Cannot schedule trip: " + trainRejectReason.toString());
+                }
+                if (!safetyValidator.validateTrainDirectionContinuity(trip, trainTrips, trainRejectReason)) {
+                    throw new IllegalArgumentException("Cannot schedule trip: " + trainRejectReason.toString());
+                }
 
-            if (!safetyValidator.validatePlatformOccupancy(trip, dayTrips, trainRejectReason)) {
-                throw new IllegalArgumentException("Cannot schedule trip: " + trainRejectReason.toString());
+                trip.setAssignedTrainId(foundTrain.getId());
+                trip.setAssignedTrainName(foundTrain.getTrainNumber() != null ? foundTrain.getTrainNumber() : foundTrain.getId());
+
+                if (!safetyValidator.validatePlatformOccupancy(trip, dayTrips, trainRejectReason)) {
+                    throw new IllegalArgumentException("Cannot schedule trip: " + trainRejectReason.toString());
+                }
+                requestedTrain = foundTrain;
+            } else {
+                // System/Forecast proposals omit assignedTrainId; assign a verified operational train safely.
+                StringBuilder autoAssignReason = new StringBuilder();
+                TrainAssetDto autoAssigned = trainAssignmentService.findSafeTrain(trip, dayTrips, candidatePool, autoAssignReason);
+                if (autoAssigned == null) {
+                    throw new IllegalStateException("No safe operational train available for proposed trip " + trip.getTripCode() + ": " + autoAssignReason);
+                }
+                trip.setAssignedTrainId(autoAssigned.getId());
+                trip.setAssignedTrainName(autoAssigned.getTrainNumber() != null ? autoAssigned.getTrainNumber() : autoAssigned.getId());
+                requestedTrain = autoAssigned;
             }
 
             trip.setAssignmentStatus("ASSIGNED");
-            trip.setAssignmentReason("Manually assigned train " + requestedTrain.getTrainNumber() + " is safe.");
+            trip.setAssignmentReason((isSystemCaller ? "Auto-assigned " : "Manually assigned ") +
+                    (requestedTrain.getTrainNumber() != null ? requestedTrain.getTrainNumber() : requestedTrain.getId()) + " is safe.");
             trip.setOccupancyStart(trip.getStartMinutes());
             trip.setOccupancyEnd(trip.getEndMinutes());
             int seq = dayTrips.size() + 1;
@@ -933,7 +929,7 @@ public class ScheduleService {
 
             trip.setStatus(TripStatus.PROPOSED);
             ScheduleTrip saved = tripRepository.save(trip);
-            pushSingleTripApprovalTask(saved, hasText(request.getSource()) ? request.getSource() : "OC");
+            pushSingleTripApprovalTask(saved, hasText(request.getSource()) ? request.getSource() : (isSystemCaller ? "AI_FORECAST" : "OC"));
             return saved;
         } finally {
             trainAssignmentService.clearCache();
@@ -959,27 +955,7 @@ public class ScheduleService {
 
     public void validateFullSchedule(List<ScheduleTrip> dayTrips) {
         String sDate = (dayTrips != null && !dayTrips.isEmpty()) ? dayTrips.get(0).getServiceDate() : TimeUtil.today();
-        List<TrainAssetDto> rawFleet = fleetClient.getAvailableTrains();
-        if (rawFleet == null || rawFleet.isEmpty()) {
-            log.warn("getAvailableTrains() returned empty; attempting fallback to getStandbyTrains().");
-            rawFleet = fleetClient.getStandbyTrains();
-        }
-        Set<String> blockedForServiceDate = maintenanceClient.findTrainsWithActiveTickets(sDate);
-
-        List<TrainAssetDto> candidatePool = (rawFleet != null ? rawFleet : new ArrayList<TrainAssetDto>()).stream()
-                .filter(tr -> tr != null && tr.getId() != null)
-                .filter(tr -> !"IN_MAINTENANCE".equalsIgnoreCase(tr.getStatus()))
-                .filter(tr -> {
-                    String tid = tr.getId().trim().toUpperCase();
-                    String tnum = tr.getTrainNumber() != null ? tr.getTrainNumber().trim().toUpperCase() : "";
-                    boolean isBlocked = blockedForServiceDate.contains(tid) || blockedForServiceDate.contains(tnum);
-                    if (isBlocked) {
-                        log.info("Train {} excluded from candidate pool for date {} because of scheduled/active maintenance.",
-                                hasText(tnum) ? tnum : tid, sDate);
-                    }
-                    return !isBlocked;
-                })
-                .collect(Collectors.toList());
+        buildVerifiedCandidatePool(sDate);
         List<ScheduleTrip> activeTrips = dayTrips.stream()
                 .filter(t -> t.getStatus() != TripStatus.CANCELLED && t.getStatus() != TripStatus.MISSED)
                 .collect(Collectors.toList());
@@ -1125,6 +1101,18 @@ public class ScheduleService {
     }
 
 
+    public int autoResolveCollisions(String serviceDate) {
+        List<ScheduleTrip> trips = getTripsForDate(serviceDate);
+        if (trips == null || trips.isEmpty()) {
+            return 0;
+        }
+        int fixed = resolveScheduleCollisions(trips);
+        if (fixed > 0) {
+            tripRepository.saveAll(trips);
+        }
+        return fixed;
+    }
+
     public int resolveScheduleCollisions(List<ScheduleTrip> trips) {
         if (trips == null || trips.isEmpty()) return 0;
 
@@ -1154,17 +1142,41 @@ public class ScheduleService {
                     if (t2.getStartMinutes() < minAllowedStart) {
                         int duration = Math.max(45, t2.getEndMinutes() - t2.getStartMinutes());
                         int adjustedStart = minAllowedStart;
-                        if (adjustedStart + duration > TimeUtil.SERVICE_END_MIN) {
+                        int adjustedEnd = adjustedStart + duration;
+                        if (adjustedEnd > TimeUtil.SERVICE_END_MIN) {
                             t2.setAssignmentStatus("NOT_POSSIBLE");
-                            t2.setChangeReason("Cannot resolve timing overlap with " + t1.getTripCode() + ": trip cannot be shifted within service hours (exceeds " + TimeUtil.SERVICE_END_MIN + " min).");
-                            log.warn("resolveScheduleCollisions: Trip {} cannot be shifted within service hours (end would be {} > {}).",
-                                    t2.getTripCode(), adjustedStart + duration, TimeUtil.SERVICE_END_MIN);
+                            t2.setChangeReason("Cannot resolve timing overlap with " + t1.getTripCode()
+                                    + ": trip cannot be shifted within service hours (exceeds " + TimeUtil.SERVICE_END_MIN + " min).");
+                            continue;
+                        }
+
+                        int prevStart = t2.getStartMinutes();
+                        int prevEnd = t2.getEndMinutes();
+                        String prevStartStr = t2.getStartTime();
+                        String prevEndStr = t2.getEndTime();
+
+                        t2.setStartMinutes(adjustedStart);
+                        t2.setEndMinutes(adjustedEnd);
+                        t2.setStartTime(TimeUtil.formatMinutesToTime(adjustedStart));
+                        t2.setEndTime(TimeUtil.formatMinutesToTime(adjustedEnd));
+
+                        StringBuilder validationReason = new StringBuilder();
+                        boolean safeAfterShift =
+                                safetyValidator.validateHeadways(t2, trips, validationReason)
+                                && safetyValidator.validateTrackOccupancy(t2, trips, validationReason)
+                                && safetyValidator.validateTrainTurnaroundAndOverlap(t2, trainTrips, validationReason)
+                                && safetyValidator.validateTrainDirectionContinuity(t2, trainTrips, validationReason)
+                                && safetyValidator.validatePlatformOccupancy(t2, trips, validationReason);
+
+                        if (!safeAfterShift) {
+                            t2.setStartMinutes(prevStart);
+                            t2.setEndMinutes(prevEnd);
+                            t2.setStartTime(prevStartStr);
+                            t2.setEndTime(prevEndStr);
+                            t2.setAssignmentStatus("NOT_POSSIBLE");
+                            t2.setChangeReason("Cannot safely resolve overlap with " + t1.getTripCode() + ": " + validationReason);
+                            log.warn("resolveScheduleCollisions: rejected shift for trip {} ({})", t2.getTripCode(), validationReason);
                         } else {
-                            int adjustedEnd = adjustedStart + duration;
-                            t2.setStartMinutes(adjustedStart);
-                            t2.setEndMinutes(adjustedEnd);
-                            t2.setStartTime(TimeUtil.formatMinutesToTime(adjustedStart));
-                            t2.setEndTime(TimeUtil.formatMinutesToTime(adjustedEnd));
                             t2.setChangeReason("Anti-Collision Engine: Resolved timing overlap with " + t1.getTripCode());
                             resolvedCount++;
                             changed = true;
@@ -1210,28 +1222,7 @@ public class ScheduleService {
             }
 
             List<ScheduleTrip> dayTrips = tripRepository.findByServiceDate(trip.getServiceDate());
-            String sDate = trip.getServiceDate();
-            List<TrainAssetDto> rawFleet = fleetClient.getAvailableTrains();
-        if (rawFleet == null || rawFleet.isEmpty()) {
-            log.warn("getAvailableTrains() returned empty; attempting fallback to getStandbyTrains().");
-            rawFleet = fleetClient.getStandbyTrains();
-        }
-        Set<String> blockedForServiceDate = maintenanceClient.findTrainsWithActiveTickets(sDate);
-
-        List<TrainAssetDto> candidatePool = (rawFleet != null ? rawFleet : new ArrayList<TrainAssetDto>()).stream()
-                .filter(tr -> tr != null && tr.getId() != null)
-                .filter(tr -> !"IN_MAINTENANCE".equalsIgnoreCase(tr.getStatus()))
-                .filter(tr -> {
-                    String tid = tr.getId().trim().toUpperCase();
-                    String tnum = tr.getTrainNumber() != null ? tr.getTrainNumber().trim().toUpperCase() : "";
-                    boolean isBlocked = blockedForServiceDate.contains(tid) || blockedForServiceDate.contains(tnum);
-                    if (isBlocked) {
-                        log.info("Train {} excluded from candidate pool for date {} because of scheduled/active maintenance.",
-                                hasText(tnum) ? tnum : tid, sDate);
-                    }
-                    return !isBlocked;
-                })
-                .collect(Collectors.toList());
+            List<TrainAssetDto> candidatePool = buildVerifiedCandidatePool(trip.getServiceDate());
 
             ScheduleTrip tempTrip = new ScheduleTrip();
             tempTrip.setId(trip.getId());
@@ -1331,6 +1322,41 @@ public class ScheduleService {
         } finally {
             scheduleLock.unlock();
         }
+    }
+
+    private List<TrainAssetDto> buildVerifiedCandidatePool(String serviceDate) {
+        List<TrainAssetDto> rawFleet = fleetClient.getAvailableTrains();
+        if (rawFleet == null || rawFleet.isEmpty()) {
+            log.warn("getAvailableTrains() returned empty; attempting fallback to getStandbyTrains().");
+            rawFleet = fleetClient.getStandbyTrains();
+        }
+
+        MaintenanceCheckResult maintResult = maintenanceClient.fetchActiveMaintenanceTrains(serviceDate);
+        if (maintResult == null || !maintResult.isAvailable()) {
+            throw new DependentServiceUnavailableException(
+                    "Maintenance service is unavailable; cannot verify train maintenance status for " + serviceDate + ".");
+        }
+        Set<String> blockedForServiceDate = maintResult.getActiveTrainIds();
+
+        List<TrainAssetDto> candidatePool = (rawFleet != null ? rawFleet : new ArrayList<TrainAssetDto>()).stream()
+                .filter(tr -> tr != null && tr.getId() != null)
+                .filter(tr -> !"IN_MAINTENANCE".equalsIgnoreCase(tr.getStatus()))
+                .filter(tr -> {
+                    String tid = tr.getId().trim().toUpperCase();
+                    String tnum = tr.getTrainNumber() != null ? tr.getTrainNumber().trim().toUpperCase() : "";
+                    boolean isBlocked = blockedForServiceDate.contains(tid) || blockedForServiceDate.contains(tnum);
+                    if (isBlocked) {
+                        log.info("Train {} excluded from candidate pool for date {} because of scheduled/active maintenance.",
+                                hasText(tnum) ? tnum : tid, serviceDate);
+                    }
+                    return !isBlocked;
+                })
+                .collect(Collectors.toList());
+
+        if (candidatePool.isEmpty()) {
+            throw new IllegalStateException("No available trains returned from fleet-service. Existing schedule preserved.");
+        }
+        return candidatePool;
     }
 
     private static boolean matchesTrainIdentifier(ScheduleTrip trip, String targetTrainId) {

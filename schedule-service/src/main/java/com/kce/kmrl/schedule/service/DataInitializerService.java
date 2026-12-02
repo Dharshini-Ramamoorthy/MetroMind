@@ -54,10 +54,6 @@ public class DataInitializerService implements CommandLineRunner {
         this.fleetClient = fleetClient;
     }
 
-    private static final String[] RIVER_NAMES = {
-        "Periyar", "Pamba", "Kabani", "Bhavani", "Chaliyar", "Bharathapuzha", "Meenachil", "Kaveri"
-    };
-
     @Override
     public void run(String... args) {
         String today = TimeUtil.today();
@@ -96,6 +92,10 @@ public class DataInitializerService implements CommandLineRunner {
 
         int currentMinutes = TimeUtil.nowMinutes();
         List<TrainAssetDto> availableTrains = fetchAvailableTrainsForSeeding();
+        if (availableTrains.isEmpty()) {
+            log.warn("Skipping baseline timetable seeding for {}: fleet-service returned no standby trains (refusing to fabricate train IDs).", today);
+            return;
+        }
         List<Integer> startTimes = buildStartTimes();
 
         List<ScheduleTrip> trips = new ArrayList<>();
@@ -121,22 +121,12 @@ public class DataInitializerService implements CommandLineRunner {
                 tripStatus = TripStatus.PLANNED;
             }
 
-            String trainId;
-            String trainName;
-
-            if (!availableTrains.isEmpty()) {
-                TrainAssetDto train = availableTrains.get(trainCursor % availableTrains.size());
-                trainCursor++;
-                trainId = train.getId();
-                trainName = hasText(train.getTrainNumber()) ? train.getTrainNumber() : train.getId();
-                if (tripStatus == TripStatus.ACTIVE) {
-                    syncActiveTrainWithFleet(trainId, tripCode, routeName);
-                }
-            } else {
-                int trainNum = ((seq - 1) % 15) + 1;
-                trainId = String.format("TS-%02d", trainNum);
-                trainName = "KMRL Set " + String.format("%02d", trainNum) + " (" + RIVER_NAMES[(trainNum - 1) % RIVER_NAMES.length] + ")";
-                trainCursor++;
+            TrainAssetDto train = availableTrains.get(trainCursor % availableTrains.size());
+            trainCursor++;
+            String trainId = train.getId();
+            String trainName = hasText(train.getTrainNumber()) ? train.getTrainNumber() : train.getId();
+            if (tripStatus == TripStatus.ACTIVE) {
+                syncActiveTrainWithFleet(trainId, tripCode, routeName);
             }
 
             trips.add(new ScheduleTrip(
@@ -179,8 +169,18 @@ public class DataInitializerService implements CommandLineRunner {
     private void reconcileAfterRestart(List<ScheduleTrip> todaysTrips) {
         int currentMinutes = TimeUtil.nowMinutes();
         List<ScheduleTrip> missed = todaysTrips.stream()
-                .filter(t -> (t.getStatus() == TripStatus.PLANNED || t.getStatus() == TripStatus.ACTIVE || t.getStatus() == TripStatus.DELAYED)
-                        && t.getEndMinutes() <= currentMinutes)
+                .filter(t -> {
+                    if (t.getStatus() == TripStatus.PLANNED || t.getStatus() == TripStatus.ACTIVE) {
+                        return t.getEndMinutes() <= currentMinutes;
+                    }
+                    if (t.getStatus() == TripStatus.DELAYED) {
+                        Integer effectiveEnd = (t.getActualEndMinutes() != null && t.getActualEndMinutes() > t.getEndMinutes())
+                                ? t.getActualEndMinutes()
+                                : (t.getDelayMinutes() != null && t.getDelayMinutes() > 0 ? t.getEndMinutes() + t.getDelayMinutes() : null);
+                        return effectiveEnd != null && effectiveEnd <= currentMinutes;
+                    }
+                    return false;
+                })
                 .collect(Collectors.toList());
         if (missed.isEmpty()) {
             return;

@@ -163,9 +163,16 @@ class ScheduleSecurityAndLockTest {
         // Safe release queries by both serviceDate and holderId
         lockService.unlock("2026-12-01", "instance-A:1");
         ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);
-        verify(mongo).remove(queryCaptor.capture(), eq("schedule_generation_locks"));
-        String queryStr = queryCaptor.getValue().getQueryObject().toJson();
-        assertTrue(queryStr.contains("2026-12-01"));
-        assertTrue(queryStr.contains("instance-A:1"));
+        verify(mongo, atLeast(1)).remove(queryCaptor.capture(), eq("schedule_generation_locks"));
+        String releaseQueryStr = queryCaptor.getAllValues().get(queryCaptor.getAllValues().size() - 1)
+                .getQueryObject().toJson();
+        assertTrue(releaseQueryStr.contains("2026-12-01"));
+        assertTrue(releaseQueryStr.contains("instance-A:1"));
+
+        // When MongoDB fails and allowLocalFallback=false, tryLock must throw IllegalStateException
+        when(mongo.remove(any(Query.class), eq("schedule_generation_locks")))
+                .thenThrow(new RuntimeException("Mongo down"));
+        assertThrows(IllegalStateException.class,
+                () -> lockService.tryLock("2026-12-02", "instance-A:2"));
     }
 }

@@ -1,5 +1,6 @@
 package com.kce.kmrl.schedule.config;
 
+import com.kce.kmrl.schedule.exception.DependentServiceUnavailableException;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -30,9 +31,12 @@ public class GlobalExceptionHandler {
                 .body(Map.of("error", ex.getMessage()));
     }
 
-    @ExceptionHandler(CallNotPermittedException.class)
-    public ResponseEntity<Map<String, String>> handleCircuitOpen(CallNotPermittedException ex) {
+    @ExceptionHandler({CallNotPermittedException.class, DependentServiceUnavailableException.class})
+    public ResponseEntity<Map<String, String>> handleServiceUnavailable(RuntimeException ex) {
+        String msg = ex.getMessage() != null && !ex.getMessage().isBlank()
+                ? ex.getMessage()
+                : "A dependent service is temporarily unavailable. Please retry shortly.";
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                .body(Map.of("error", "A dependent service is temporarily unavailable. Please retry shortly."));
+                .body(Map.of("error", msg));
     }
 }

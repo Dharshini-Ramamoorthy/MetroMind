@@ -124,8 +124,9 @@ public class ResilientFleetClient {
 
     @Retry(name = "fleetService")
     @CircuitBreaker(name = "fleetService", fallbackMethod = "fallbackUpdateTrainStatus")
-    public void updateTrainStatus(String trainId, String status) {
+    public boolean updateTrainStatus(String trainId, String status) {
         fleetClient.updateTrainStatus(trainId, new StatusUpdateRequest(status));
+        return true;
     }
 
     @Retry(name = "fleetService")
@@ -156,9 +157,10 @@ public class ResilientFleetClient {
         return getStandbyTrains();
     }
 
-    private void fallbackUpdateTrainStatus(String trainId, String status, Throwable ex) {
+    private boolean fallbackUpdateTrainStatus(String trainId, String status, Throwable ex) {
         log.warn("fleet-service unreachable while updating train {} to status {} ({}): {}.",
                 trainId, status, ex.getClass().getSimpleName(), ex.getMessage());
+        return false;
     }
 
     private void fallbackAssignTrainDuty(String trainId, String tripCode, String routeName, Throwable ex) {

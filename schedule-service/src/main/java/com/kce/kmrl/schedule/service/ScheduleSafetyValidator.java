@@ -2,8 +2,6 @@ package com.kce.kmrl.schedule.service;
 
 import com.kce.kmrl.schedule.model.ScheduleTrip;
 import com.kce.kmrl.schedule.model.TripStatus;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -12,8 +10,6 @@ import java.util.stream.Collectors;
 
 @Component
 public class ScheduleSafetyValidator {
-
-    private static final Logger log = LoggerFactory.getLogger(ScheduleSafetyValidator.class);
 
     @Value("${schedule.min-departure-headway-seconds:420}")
     private int minDepartureHeadwaySeconds;
@@ -33,6 +29,9 @@ public class ScheduleSafetyValidator {
     @Value("${schedule.max-terminal-idle-minutes:60}")
     private int maxTerminalIdleMinutes;
 
+    @Value("${schedule.min-reposition-minutes:45}")
+    private int minRepositionMinutes;
+
     public boolean validateTrackOccupancy(ScheduleTrip newTrip, List<ScheduleTrip> dayTrips, StringBuilder reason) {
         if (newTrip == null || newTrip.getRouteName() == null) return true;
         int minSeparationMin = Math.max(2, minSectionSeparationSeconds / 60);
@@ -41,7 +40,7 @@ public class ScheduleSafetyValidator {
             if (Objects.equals(existing.getId(), newTrip.getId())) continue;
             if (existing.getStatus() == TripStatus.CANCELLED || existing.getStatus() == TripStatus.MISSED) continue;
 
-            if (normalizeRoute(existing.getRouteName()).equals(normalizeRoute(newTrip.getRouteName()))) {
+            if (sharesCorridorOrSections(existing, newTrip)) {
                 int depGap = Math.abs(existing.getStartMinutes() - newTrip.getStartMinutes());
                 if (depGap < minSeparationMin) {
                     if (reason != null) {
@@ -84,6 +83,26 @@ public class ScheduleSafetyValidator {
         return true;
     }
 
+    private boolean sharesCorridorOrSections(ScheduleTrip a, ScheduleTrip b) {
+        if (hasText(a.getSectionIds()) && hasText(b.getSectionIds())) {
+            Set<String> sectionsA = Arrays.stream(a.getSectionIds().split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .map(String::toUpperCase)
+                    .collect(Collectors.toSet());
+            for (String sec : b.getSectionIds().split(",")) {
+                if (sectionsA.contains(sec.trim().toUpperCase())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (hasText(a.getTrackId()) && hasText(b.getTrackId())) {
+            return a.getTrackId().trim().equalsIgnoreCase(b.getTrackId().trim());
+        }
+        return normalizeRoute(a.getRouteName()).equals(normalizeRoute(b.getRouteName()));
+    }
+
     public boolean validatePlatformOccupancy(ScheduleTrip newTrip, List<ScheduleTrip> dayTrips, StringBuilder reason) {
         return validatePlatformOccupancy(newTrip, dayTrips, null, reason);
     }
@@ -100,9 +119,8 @@ public class ScheduleSafetyValidator {
                 byTrain.computeIfAbsent(newTrip.getAssignedTrainId(), k -> new ArrayList<>()).add(newTrip);
             }
         } else {
-
             List<ScheduleTrip> trips = new ArrayList<>(dayTrips);
-            trips.removeIf(t -> t.getId().equals(newTrip.getId()));
+            trips.removeIf(t -> Objects.equals(t.getId(), newTrip.getId()));
             trips.add(newTrip);
             trips.removeIf(t -> t.getStatus() == TripStatus.CANCELLED || t.getStatus() == TripStatus.MISSED);
 
@@ -152,7 +170,6 @@ public class ScheduleSafetyValidator {
     }
 
     private String getTrainLocationAtMinute(List<ScheduleTrip> sortedTrips, int m) {
-
         ScheduleTrip firstTrip = sortedTrips.get(0);
         if (m < firstTrip.getStartMinutes()) {
             if (m >= firstTrip.getStartMinutes() - minDwellMinutes) {
@@ -171,7 +188,6 @@ public class ScheduleSafetyValidator {
 
         for (ScheduleTrip trip : sortedTrips) {
             if (m >= trip.getStartMinutes() && m < trip.getEndMinutes()) {
-
                 if (m < trip.getStartMinutes() + minDwellMinutes) {
                     return getStartStation(trip);
                 }
@@ -193,11 +209,9 @@ public class ScheduleSafetyValidator {
                 if (m < curr.getEndMinutes() + minTurnaroundMinutes) {
                     return arrivalStation;
                 }
-
                 if (m >= next.getStartMinutes() - minDwellMinutes) {
                     return nextStation;
                 }
-
                 return "POCKET_SIDING";
             }
         }
@@ -291,12 +305,20 @@ public class ScheduleSafetyValidator {
         return true;
     }
 
+    /**
+     * Validates that a train's consecutive trips preserve terminal continuity.
+     * Opposite-terminal transitions are only permitted when the idle gap exceeds
+     * {@code maxTerminalIdleMinutes} AND is at least {@code minRepositionMinutes + minTurnaroundMinutes}
+     * to account for an explicit deadhead/depot repositioning movement.
+     */
     public boolean validateTrainDirectionContinuity(ScheduleTrip newTrip, List<ScheduleTrip> trainTrips, StringBuilder reason) {
         List<ScheduleTrip> sorted = new ArrayList<>(trainTrips);
-        sorted.removeIf(t -> t.getId().equals(newTrip.getId()));
+        sorted.removeIf(t -> Objects.equals(t.getId(), newTrip.getId()));
         sorted.add(newTrip);
         sorted.removeIf(t -> t.getStatus() == TripStatus.CANCELLED || t.getStatus() == TripStatus.MISSED);
         sorted.sort(Comparator.comparingInt(ScheduleTrip::getStartMinutes));
+
+        int requiredRepositionGap = Math.max(maxTerminalIdleMinutes + 1, minRepositionMinutes + minTurnaroundMinutes);
 
         for (int i = 0; i < sorted.size() - 1; i++) {
             ScheduleTrip first = sorted.get(i);
@@ -305,20 +327,25 @@ public class ScheduleSafetyValidator {
             String endFirst = getEndStation(first);
             String startSecond = getStartStation(second);
 
-            int gap = second.getStartMinutes() - first.getEndMinutes();
-            if (gap <= maxTerminalIdleMinutes) {
-
-                if (!endFirst.equals(startSecond)) {
+            if (!endFirst.equals(startSecond)) {
+                int gap = second.getStartMinutes() - first.getEndMinutes();
+                if (gap < requiredRepositionGap) {
                     if (reason != null) {
                         reason.append("Direction continuity error: Train ends ").append(first.getTripCode())
                               .append(" at ").append(endFirst).append(" but starts ").append(second.getTripCode())
-                              .append(" at ").append(startSecond).append(".");
+                              .append(" at ").append(startSecond)
+                              .append(" (gap ").append(gap).append(" min < required repositioning window ")
+                              .append(requiredRepositionGap).append(" min).");
                     }
                     return false;
                 }
             }
         }
         return true;
+    }
+
+    private static boolean hasText(String s) {
+        return s != null && !s.isBlank();
     }
 
     private static String normalizeRoute(String raw) {

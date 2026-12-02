@@ -1,6 +1,7 @@
 package com.kce.kmrl.schedule.client;
 
 import com.kce.kmrl.schedule.dto.MaintenanceTicketDto;
+import com.kce.kmrl.schedule.exception.DependentServiceUnavailableException;
 import com.kce.kmrl.schedule.util.TimeUtil;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
@@ -33,9 +34,26 @@ public class ResilientMaintenanceClient {
         this.maintenanceClient = maintenanceClient;
     }
 
+    /**
+     * Checks whether the given train has an open/due maintenance ticket for {@code targetServiceDate}.
+     * Fails safe (returns {@code true}) if maintenance-service is unavailable so unverified trains
+     * are never assigned.
+     */
     public boolean hasOpenTicket(String trainId, String trainNumber, String targetServiceDate) {
         ResilientMaintenanceClient client = (self != null) ? self : this;
-        Set<String> blocked = client.findTrainsWithActiveTickets(targetServiceDate);
+        MaintenanceCheckResult result;
+        try {
+            result = client.fetchActiveMaintenanceTrains(targetServiceDate);
+        } catch (Exception ex) {
+            log.warn("Maintenance check failed for {} on {}: {}", trainNumber != null ? trainNumber : trainId, targetServiceDate, ex.getMessage());
+            result = MaintenanceCheckResult.unavailable();
+        }
+        if (result == null || !result.isAvailable()) {
+            log.warn("Treating train {} as maintenance-blocked for {}: maintenance-service unavailable.",
+                    trainNumber != null ? trainNumber : trainId, targetServiceDate);
+            return true;
+        }
+        Set<String> blocked = result.getActiveTrainIds();
         if (blocked.isEmpty()) return false;
 
         String tId = trainId != null ? trainId.trim().toUpperCase() : "";
@@ -47,16 +65,35 @@ public class ResilientMaintenanceClient {
         return hasOpenTicket(trainId, trainNumber, TimeUtil.today());
     }
 
+    /**
+     * Returns active/due maintenance train identifiers for today or throws
+     * {@link DependentServiceUnavailableException} when maintenance-service cannot be reached.
+     */
     public Set<String> findTrainsWithActiveTickets() {
+        return findTrainsWithActiveTickets(TimeUtil.today());
+    }
+
+    /**
+     * Returns active/due maintenance train identifiers or throws
+     * {@link DependentServiceUnavailableException} when maintenance-service cannot be reached.
+     */
+    public Set<String> findTrainsWithActiveTickets(String targetServiceDate) {
         ResilientMaintenanceClient client = (self != null) ? self : this;
-        return client.findTrainsWithActiveTickets(TimeUtil.today());
+        MaintenanceCheckResult result = client.fetchActiveMaintenanceTrains(targetServiceDate);
+        if (result == null || !result.isAvailable()) {
+            throw new DependentServiceUnavailableException(
+                    "Maintenance service is unavailable; cannot verify train maintenance status for " + targetServiceDate + ".");
+        }
+        return result.getActiveTrainIds();
     }
 
     @Retry(name = "maintenanceService")
-    @CircuitBreaker(name = "maintenanceService", fallbackMethod = "fallbackFindTrainsWithActiveTicketsWithDate")
-    public Set<String> findTrainsWithActiveTickets(String targetServiceDate) {
+    @CircuitBreaker(name = "maintenanceService", fallbackMethod = "fallbackFetchActiveMaintenanceTrains")
+    public MaintenanceCheckResult fetchActiveMaintenanceTrains(String targetServiceDate) {
         List<MaintenanceTicketDto> tickets = maintenanceClient.getAllTickets();
-        if (tickets == null) return Collections.emptySet();
+        if (tickets == null) {
+            throw new DependentServiceUnavailableException("Maintenance service returned a null ticket list.");
+        }
 
         LocalDate targetDate;
         try {
@@ -69,7 +106,7 @@ public class ResilientMaintenanceClient {
 
         Set<String> result = new HashSet<>();
         for (MaintenanceTicketDto ticket : tickets) {
-            if (ticket.getTrainNumber() == null || ticket.getStatus() == null) continue;
+            if (ticket == null || ticket.getTrainNumber() == null || ticket.getStatus() == null) continue;
             String status = ticket.getStatus().trim().toUpperCase();
             if (RESOLVED_STATUSES.contains(status)) continue;
 
@@ -79,16 +116,15 @@ public class ResilientMaintenanceClient {
                 if (ticket.getPlannedMaintenanceDate() != null && !ticket.getPlannedMaintenanceDate().isBlank()) {
                     try {
                         String rawDate = ticket.getPlannedMaintenanceDate().trim();
-
                         if (rawDate.length() > 10) rawDate = rawDate.substring(0, 10);
                         LocalDate pDate = LocalDate.parse(rawDate);
-
                         if (!targetDate.isBefore(pDate)) {
                             result.add(trainNum);
                         }
                     } catch (Exception e) {
-                        log.warn("Could not parse plannedMaintenanceDate '{}' for train {}, skipping block.",
+                        log.warn("Could not parse plannedMaintenanceDate '{}' for train {}, treating as maintenance-blocked.",
                                 ticket.getPlannedMaintenanceDate(), trainNum);
+                        result.add(trainNum);
                     }
                 } else {
                     result.add(trainNum);
@@ -97,12 +133,14 @@ public class ResilientMaintenanceClient {
                 result.add(trainNum);
             }
         }
-        return result;
+        return MaintenanceCheckResult.available(result);
     }
 
-    private Set<String> fallbackFindTrainsWithActiveTicketsWithDate(String targetServiceDate, Throwable ex) {
-        log.warn("maintenance-service unreachable while resolving active maintenance tickets: {}", ex.getMessage());
-        return Collections.emptySet();
+    @SuppressWarnings("unused")
+    private MaintenanceCheckResult fallbackFetchActiveMaintenanceTrains(String targetServiceDate, Throwable ex) {
+        log.warn("maintenance-service unreachable while resolving active maintenance tickets for {} ({}): {}",
+                targetServiceDate, ex.getClass().getSimpleName(), ex.getMessage());
+        return MaintenanceCheckResult.unavailable();
     }
 
     @Retry(name = "maintenanceService")
@@ -111,8 +149,35 @@ public class ResilientMaintenanceClient {
         maintenanceClient.markTrainPulled(trainNumber);
     }
 
+    @SuppressWarnings("unused")
     private void fallbackMarkTrainPulled(String trainNumber, Throwable ex) {
         log.warn("maintenance-service unreachable while marking train {} pulled: {}",
                 trainNumber, ex.getMessage());
+    }
+
+    public static final class MaintenanceCheckResult {
+        private final boolean available;
+        private final Set<String> activeTrainIds;
+
+        private MaintenanceCheckResult(boolean available, Set<String> activeTrainIds) {
+            this.available = available;
+            this.activeTrainIds = Collections.unmodifiableSet(activeTrainIds);
+        }
+
+        public static MaintenanceCheckResult available(Set<String> activeTrainIds) {
+            return new MaintenanceCheckResult(true, activeTrainIds == null ? Collections.emptySet() : activeTrainIds);
+        }
+
+        public static MaintenanceCheckResult unavailable() {
+            return new MaintenanceCheckResult(false, Collections.emptySet());
+        }
+
+        public boolean isAvailable() {
+            return available;
+        }
+
+        public Set<String> getActiveTrainIds() {
+            return activeTrainIds;
+        }
     }
 }

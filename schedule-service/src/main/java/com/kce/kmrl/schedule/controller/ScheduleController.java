@@ -1,6 +1,7 @@
 package com.kce.kmrl.schedule.controller;
 
 import com.kce.kmrl.schedule.dto.AdjustTripRequest;
+import com.kce.kmrl.schedule.dto.DecideTripsRequest;
 import com.kce.kmrl.schedule.dto.DeleteTripRequest;
 import com.kce.kmrl.schedule.dto.ProposeTripRequest;
 import com.kce.kmrl.schedule.dto.StatusUpdateRequest;
@@ -41,10 +42,15 @@ public class ScheduleController {
         return ResponseEntity.ok(response);
     }
 
-    @PreAuthorize("hasRole('OC')")
+    @PreAuthorize("hasAnyRole('OC','SYSTEM')")
     @PostMapping("/propose")
-    public ResponseEntity<ScheduleTrip> proposeTrip(@RequestBody ProposeTripRequest request) {
-        return ResponseEntity.ok(service.proposeTrip(request));
+    public ResponseEntity<ScheduleTrip> proposeTrip(
+            @RequestBody ProposeTripRequest request,
+            Authentication authentication) {
+        String callerRole = authentication != null
+                ? authentication.getAuthorities().stream().findFirst().map(Object::toString).orElse("")
+                : "";
+        return ResponseEntity.ok(service.proposeTrip(request, callerRole));
     }
 
     @GetMapping("/trips/date/{serviceDate}")
@@ -142,24 +148,22 @@ public class ScheduleController {
     @PreAuthorize("hasAnyRole('SADA','SYSTEM')")
     @PostMapping("/decide-trips")
     public ResponseEntity<Map<String, Object>> decideTrips(
-            @RequestBody Map<String, Object> body,
+            @RequestBody DecideTripsRequest request,
             Authentication authentication) {
-        String serviceDate = body != null && body.get("serviceDate") != null ? String.valueOf(body.get("serviceDate")) : null;
-        if (serviceDate == null || serviceDate.isBlank()) {
+        if (request == null || request.getServiceDate() == null || request.getServiceDate().isBlank()) {
             throw new IllegalArgumentException("serviceDate is required");
         }
-        @SuppressWarnings("unchecked")
-        List<String> approvedTripIds = body.get("approvedTripIds") instanceof List ? (List<String>) body.get("approvedTripIds") : List.of();
-        @SuppressWarnings("unchecked")
-        List<String> rejectedTripIds = body.get("rejectedTripIds") instanceof List ? (List<String>) body.get("rejectedTripIds") : List.of();
-        String reason = body != null && body.get("reason") != null ? String.valueOf(body.get("reason")) : "Per-trip decision";
+        List<String> approvedTripIds = request.getApprovedTripIds() != null ? request.getApprovedTripIds() : List.of();
+        List<String> rejectedTripIds = request.getRejectedTripIds() != null ? request.getRejectedTripIds() : List.of();
+        String reason = request.getReason() != null && !request.getReason().isBlank() ? request.getReason() : "Per-trip decision";
         String callerRole = authentication != null
                 ? authentication.getAuthorities().stream().findFirst().map(Object::toString).orElse("")
                 : "";
 
-        Map<String, Integer> result = service.decideSelectedTrips(serviceDate, approvedTripIds, rejectedTripIds, callerRole, reason);
+        Map<String, Integer> result = service.decideSelectedTrips(
+                request.getServiceDate().trim(), approvedTripIds, rejectedTripIds, callerRole, reason);
         return ResponseEntity.ok(Map.of(
-            "message", "Granular trip decisions applied for " + serviceDate,
+            "message", "Granular trip decisions applied for " + request.getServiceDate().trim(),
             "approvedCount", result.getOrDefault("approved", 0),
             "rejectedCount", result.getOrDefault("rejected", 0)
         ));
@@ -168,14 +172,7 @@ public class ScheduleController {
     @PreAuthorize("hasRole('OC')")
     @PostMapping("/auto-resolve-collisions/{serviceDate}")
     public ResponseEntity<Map<String, Object>> autoResolveCollisions(@PathVariable String serviceDate) {
-        List<ScheduleTrip> trips = service.getTripsForDate(serviceDate);
-        int fixed = 0;
-        if (trips != null && !trips.isEmpty()) {
-            fixed = service.resolveScheduleCollisions(trips);
-            if (fixed > 0) {
-                service.saveTrips(trips);
-            }
-        }
+        int fixed = service.autoResolveCollisions(serviceDate);
         return ResponseEntity.ok(Map.of(
             "message", "Resolved " + fixed + " safety conflicts",
             "resolvedCount", fixed,

@@ -48,6 +48,8 @@ public class ScheduleTrip {
     private String platformId;
     private Integer occupancyStart;
     private Integer occupancyEnd;
+    private Integer delayMinutes;
+    private Integer actualEndMinutes;
 
     public ScheduleTrip() {
     }
@@ -150,4 +152,10 @@ public class ScheduleTrip {
 
     public Integer getOccupancyEnd() { return occupancyEnd; }
     public void setOccupancyEnd(Integer occupancyEnd) { this.occupancyEnd = occupancyEnd; }
+
+    public Integer getDelayMinutes() { return delayMinutes; }
+    public void setDelayMinutes(Integer delayMinutes) { this.delayMinutes = delayMinutes; }
+
+    public Integer getActualEndMinutes() { return actualEndMinutes; }
+    public void setActualEndMinutes(Integer actualEndMinutes) { this.actualEndMinutes = actualEndMinutes; }
 }
