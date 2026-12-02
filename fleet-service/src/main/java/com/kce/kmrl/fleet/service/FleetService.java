@@ -45,7 +45,8 @@ public class FleetService {
 
     private static final Logger log = LoggerFactory.getLogger(FleetService.class);
     private static final ZoneId KOLKATA = ZoneId.of("Asia/Kolkata");
-    private static final Set<String> NON_BLOCKING_TRIP_STATUSES = Set.of("CANCELLED", "COMPLETED", "DRAFT");
+    private static final Set<String> NON_BLOCKING_TRIP_STATUSES = Set.of(
+            "CANCELLED", "COMPLETED", "DRAFT", "REJECTED", "MISSED");
     private static final DateTimeFormatter AM_PM_TIME = new DateTimeFormatterBuilder()
             .parseCaseInsensitive()
             .appendPattern("h:mm a")

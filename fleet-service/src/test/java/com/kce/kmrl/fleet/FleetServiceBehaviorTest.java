@@ -320,4 +320,32 @@ class FleetServiceBehaviorTest {
                 .thenReturn(ScheduleTripsResult.available(Collections.emptyList()));
         assertTrue(fleetService.isTrainAvailable("TS-01", "2026-12-02T23:30:00", "2026-12-03T01:00:00"));
     }
+
+    @Test
+    void availabilityIgnoresRejectedAndMissedOverlappingTrips() {
+        TrainAsset train = makeTrain("TS-01", "KMRL Set 01", TrainStatus.STANDBY);
+        when(trainRepository.findById("TS-01")).thenReturn(Optional.of(train));
+        when(maintenanceClient.fetchActiveMaintenanceTrains())
+                .thenReturn(MaintenanceCheckResult.available(Collections.emptySet()));
+
+        ScheduleTripDto rejectedTrip = new ScheduleTripDto();
+        rejectedTrip.setTripCode("RUN-REJ");
+        rejectedTrip.setAssignedTrainId("TS-01");
+        rejectedTrip.setStatus("REJECTED");
+        rejectedTrip.setStartMinutes(8 * 60);
+        rejectedTrip.setEndMinutes(8 * 60 + 45);
+
+        ScheduleTripDto missedTrip = new ScheduleTripDto();
+        missedTrip.setTripCode("RUN-MIS");
+        missedTrip.setAssignedTrainId("TS-01");
+        missedTrip.setStatus("MISSED");
+        missedTrip.setStartMinutes(10 * 60);
+        missedTrip.setEndMinutes(10 * 60 + 45);
+
+        when(scheduleClient.fetchTripsForDate(any(LocalDate.class)))
+                .thenReturn(ScheduleTripsResult.available(List.of(rejectedTrip, missedTrip)));
+
+        assertTrue(fleetService.isTrainAvailable("TS-01", "08:00", "08:45"));
+        assertTrue(fleetService.isTrainAvailable("TS-01", "10:00", "10:45"));
+    }
 }
