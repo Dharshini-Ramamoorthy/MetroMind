@@ -1,8 +1,11 @@
 package com.kce.kmrl.fleet.dto;
 
 import com.kce.kmrl.fleet.model.TrainStatus;
+import jakarta.validation.constraints.NotNull;
 
 public class StatusUpdateRequest {
+
+    @NotNull(message = "Train status is required")
     private TrainStatus status;
 
     public StatusUpdateRequest() {

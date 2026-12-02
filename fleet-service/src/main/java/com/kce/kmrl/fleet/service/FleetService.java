@@ -1,9 +1,16 @@
 package com.kce.kmrl.fleet.service;
 
 import com.kce.kmrl.fleet.client.MaintenanceServiceClient;
+import com.kce.kmrl.fleet.client.MaintenanceServiceClient.MaintenanceCheckResult;
+import com.kce.kmrl.fleet.client.ScheduleServiceClient;
+import com.kce.kmrl.fleet.client.ScheduleServiceClient.ScheduleTripsResult;
+import com.kce.kmrl.fleet.config.FleetProperties;
 import com.kce.kmrl.fleet.dto.FleetOverrideRequest;
 import com.kce.kmrl.fleet.dto.FleetSummaryDto;
+import com.kce.kmrl.fleet.dto.ScheduleTripDto;
 import com.kce.kmrl.fleet.dto.TrackGroupDto;
+import com.kce.kmrl.fleet.exception.InvalidRequestException;
+import com.kce.kmrl.fleet.exception.TrainNotFoundException;
 import com.kce.kmrl.fleet.model.AuditLedgerEntry;
 import com.kce.kmrl.fleet.model.TrainAsset;
 import com.kce.kmrl.fleet.model.TrainStatus;
@@ -14,12 +21,19 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -28,40 +42,51 @@ public class FleetService {
 
     private static final Logger log = LoggerFactory.getLogger(FleetService.class);
     private static final ZoneId KOLKATA = ZoneId.of("Asia/Kolkata");
-
-    private final TrainAssetRepository trainRepository;
-    private final AuditLedgerRepository ledgerRepository;
-    private final MaintenanceServiceClient maintenanceServiceClient;
-    private final RestTemplate restTemplate;
-    private final String approverServiceUrl;
-
-    public FleetService(TrainAssetRepository trainRepository,
-                         AuditLedgerRepository ledgerRepository,
-                         MaintenanceServiceClient maintenanceServiceClient,
-                         RestTemplate restTemplate,
-                         @Value("${approver.service.url:http://approver-service:8088}") String approverServiceUrl) {
-        this.trainRepository = trainRepository;
-        this.ledgerRepository = ledgerRepository;
-        this.maintenanceServiceClient = maintenanceServiceClient;
-        this.restTemplate = restTemplate;
-        this.approverServiceUrl = approverServiceUrl;
-    }
+    private static final Set<String> NON_BLOCKING_TRIP_STATUSES = Set.of("CANCELLED", "COMPLETED", "DRAFT");
+    private static final DateTimeFormatter AM_PM_TIME = new DateTimeFormatterBuilder()
+            .parseCaseInsensitive()
+            .appendPattern("h:mm a")
+            .toFormatter(Locale.ENGLISH);
 
     private static final Comparator<TrainAsset> LEAST_MILEAGE_FIRST = Comparator
             .comparing(TrainAsset::getTotalMileageKm, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(TrainAsset::getHealthIndex, Comparator.nullsLast(Comparator.reverseOrder()));
 
+    private final TrainAssetRepository trainRepository;
+    private final AuditLedgerRepository ledgerRepository;
+    private final MaintenanceServiceClient maintenanceServiceClient;
+    private final ScheduleServiceClient scheduleServiceClient;
+    private final RestTemplate restTemplate;
+    private final FleetProperties properties;
+    private final String approverServiceUrl;
+
+    public FleetService(TrainAssetRepository trainRepository,
+                        AuditLedgerRepository ledgerRepository,
+                        MaintenanceServiceClient maintenanceServiceClient,
+                        ScheduleServiceClient scheduleServiceClient,
+                        RestTemplate restTemplate,
+                        FleetProperties properties,
+                        @Value("${approver.service.url:http://approver-service:8088}") String approverServiceUrl) {
+        this.trainRepository = trainRepository;
+        this.ledgerRepository = ledgerRepository;
+        this.maintenanceServiceClient = maintenanceServiceClient;
+        this.scheduleServiceClient = scheduleServiceClient;
+        this.restTemplate = restTemplate;
+        this.properties = properties;
+        this.approverServiceUrl = approverServiceUrl;
+    }
+
     public FleetSummaryDto getFleetSummary() {
-        List<TrainAsset> all = getAllTrains();
-        List<TrainAsset> maintenance = resolveTrainsInMaintenance(all);
+        List<TrainAsset> all = trainRepository.findAll();
+        MaintenanceCheckResult maintResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
+        List<TrainAsset> maintenance = classifyTrainsInMaintenance(all, maintResult);
         Set<String> maintenanceIds = maintenance.stream().map(TrainAsset::getId).collect(Collectors.toSet());
 
-        List<TrainAsset> active = all.stream()
+        long activeCount = all.stream()
                 .filter(t -> !maintenanceIds.contains(t.getId()) && t.getStatus() == TrainStatus.IN_SERVICE)
-                .collect(Collectors.toList());
+                .count();
 
         long total = all.size();
-        long activeCount = active.size();
         long maintenanceCount = maintenance.size();
         long standbyCount = Math.max(0, total - activeCount - maintenanceCount);
 
@@ -69,8 +94,9 @@ public class FleetService {
     }
 
     public List<TrackGroupDto> getYardTrackGroups() {
-        List<TrainAsset> all = getAllTrains();
-        List<TrainAsset> maintenance = resolveTrainsInMaintenance(all);
+        List<TrainAsset> all = trainRepository.findAll();
+        MaintenanceCheckResult maintResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
+        List<TrainAsset> maintenance = classifyTrainsInMaintenance(all, maintResult);
         Set<String> maintenanceIds = maintenance.stream().map(TrainAsset::getId).collect(Collectors.toSet());
 
         List<TrainAsset> active = all.stream()
@@ -84,9 +110,6 @@ public class FleetService {
                 .sorted(LEAST_MILEAGE_FIRST)
                 .collect(Collectors.toList());
 
-        log.info("[FLEET] getYardTrackGroups(): total repository trains = {}, maintenance blocked = {}, IN_SERVICE = {}, STANDBY = {}, returning {} active, {} standby, {} maintenance",
-                all.size(), maintenanceIds.size(), active.size(), standby.size(), active.size(), standby.size(), maintenance.size());
-
         return Arrays.asList(
             new TrackGroupDto("Mainline Operational Corridor (Active Sets)", active),
             new TrackGroupDto("Muttom Yard Staging Bays (Standby Reserve Sets)", standby),
@@ -95,39 +118,128 @@ public class FleetService {
     }
 
     public List<TrainAsset> getStandbyTrains() {
-        List<TrainAsset> all = getAllTrains();
-        Set<String> maintenanceIds = resolveTrainsInMaintenance(all).stream()
+        List<TrainAsset> all = trainRepository.findAll();
+        MaintenanceCheckResult maintResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
+        Set<String> maintenanceIds = classifyTrainsInMaintenance(all, maintResult).stream()
                 .map(TrainAsset::getId)
                 .collect(Collectors.toSet());
 
-        List<TrainAsset> standby = all.stream()
-                .filter(t -> !maintenanceIds.contains(t.getId()) && t.getStatus() != TrainStatus.IN_SERVICE && t.getStatus() != TrainStatus.IN_MAINTENANCE)
+        return all.stream()
+                .filter(t -> !maintenanceIds.contains(t.getId())
+                        && t.getStatus() != TrainStatus.IN_SERVICE
+                        && t.getStatus() != TrainStatus.IN_MAINTENANCE)
                 .sorted(LEAST_MILEAGE_FIRST)
                 .collect(Collectors.toList());
-
-        log.info("[FLEET] getStandbyTrains(): total repository trains = {}, maintenance blocked = {}, returning {} standby trains",
-                all.size(), maintenanceIds.size(), standby.size());
-
-        return standby;
     }
 
     public TrainAsset getTrainById(String id) {
         return trainRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Train not found: " + id));
+                .orElseThrow(() -> new TrainNotFoundException("Train not found: " + id));
     }
 
+    /**
+     * Checks whether a train is available for the requested [start, end) window.
+     *
+     * <p>Validation: rejects blank/unparseable timestamps or intervals where end is not
+     * strictly after start with {@link InvalidRequestException}.
+     *
+     * <p>Limitation: the HTTP endpoint accepts time strings without a separate serviceDate
+     * parameter. If ISO datetimes are supplied, that date is checked; if time-of-day strings
+     * (e.g. "06:00" or "6:00 AM") are supplied, overlap is checked against today's schedule
+     * in Asia/Kolkata.
+     */
     public boolean isTrainAvailable(String trainId, String start, String end) {
-        try {
-            TrainAsset train = resolveTrainByIdOrNumber(trainId);
-            List<TrainAsset> maint = resolveTrainsInMaintenance(Collections.singletonList(train));
-            if (!maint.isEmpty()) {
-                return false;
+        ParsedTimePoint startPoint = parseTimePoint(start, "start");
+        ParsedTimePoint endPoint = parseTimePoint(end, "end");
+
+        if (endPoint.dateTime != null && startPoint.dateTime != null) {
+            if (!endPoint.dateTime.isAfter(startPoint.dateTime)) {
+                throw new InvalidRequestException("Availability end time must be after start time.");
             }
-            return train.getStatus() != TrainStatus.IN_MAINTENANCE;
-        } catch (Exception e) {
-            log.warn("Error checking train availability for {}: {}", trainId, e.getMessage());
+        } else if (endPoint.minutesOfDay <= startPoint.minutesOfDay) {
+            throw new InvalidRequestException("Availability end time must be after start time.");
+        }
+
+        TrainAsset train = resolveTrainByIdOrNumber(trainId);
+
+        MaintenanceCheckResult maintResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
+        if (!maintResult.isAvailable()) {
+            log.warn("Train {} availability check failed safely: maintenance-service is unavailable.", trainId);
             return false;
         }
+        if (train.getStatus() == TrainStatus.IN_MAINTENANCE
+                || matchesAnyIdentifier(train, maintResult.getActiveTrainIds())) {
+            return false;
+        }
+
+        LocalDate targetDate = startPoint.date != null ? startPoint.date : LocalDate.now(KOLKATA);
+        ScheduleTripsResult tripsResult = scheduleServiceClient.fetchTripsForDate(targetDate);
+        if (!tripsResult.isAvailable()) {
+            log.warn("Train {} availability check failed safely: schedule-service is unavailable for {}.",
+                    trainId, targetDate);
+            return false;
+        }
+
+        int reqStartMin = startPoint.minutesOfDay;
+        int reqEndMin = endPoint.minutesOfDay;
+
+        for (ScheduleTripDto trip : tripsResult.getTrips()) {
+            if (trip == null || !isTripAssignedToTrain(trip, train)) {
+                continue;
+            }
+            String status = trip.getStatus() != null ? trip.getStatus().trim().toUpperCase() : "";
+            if (NON_BLOCKING_TRIP_STATUSES.contains(status)) {
+                continue;
+            }
+            Integer tripStart = resolveTripMinutes(trip.getStartMinutes(), trip.getStartTime());
+            Integer tripEnd = resolveTripMinutes(trip.getEndMinutes(), trip.getEndTime());
+            if (tripStart == null || tripEnd == null) {
+                log.warn("Trip {} assigned to {} lacks timing bounds; treating as conflicting.",
+                        trip.getTripCode(), train.getId());
+                return false;
+            }
+            if (reqStartMin < tripEnd && tripStart < reqEndMin) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Explicit maintenance reconciliation job. Never runs inside GET endpoints.
+     * Only transitions IN_MAINTENANCE -> STANDBY when maintenance-service responds
+     * successfully and confirms the train no longer has an active maintenance ticket.
+     */
+    @Scheduled(fixedRateString = "${fleet.maintenance.reconcile-interval-ms:300000}")
+    public int reconcileStaleMaintenanceTrains() {
+        List<TrainAsset> inMaintenance = trainRepository.findByStatus(TrainStatus.IN_MAINTENANCE);
+        if (inMaintenance.isEmpty()) {
+            return 0;
+        }
+
+        MaintenanceCheckResult maintResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
+        if (!maintResult.isAvailable()) {
+            log.warn("Maintenance reconciliation skipped: maintenance-service unavailable; preserving {} IN_MAINTENANCE train(s).",
+                    inMaintenance.size());
+            return 0;
+        }
+
+        int reconciled = 0;
+        for (TrainAsset train : inMaintenance) {
+            if (!matchesAnyIdentifier(train, maintResult.getActiveTrainIds())) {
+                train.setStatus(TrainStatus.STANDBY);
+                train.setCurrentDepot(properties.getDepot().getStandbyDepot());
+                train.setTrack(properties.getDepot().getStandbyDefaultTrack());
+                train.setAssignedTripCode(null);
+                train.setAssignedRoute(null);
+                trainRepository.save(train);
+                logAuditEntry(train.getTrainNumber(), "IN_MAINTENANCE -> STANDBY", "MAINTENANCE_RECONCILE");
+                reconciled++;
+                log.info("Reconciled train {} from IN_MAINTENANCE -> STANDBY (no active maintenance tickets).",
+                        train.getId());
+            }
+        }
+        return reconciled;
     }
 
     public List<AuditLedgerEntry> getAuditLedger() {
@@ -137,10 +249,13 @@ public class FleetService {
     private TrainAsset resolveTrainByIdOrNumber(String identifier) {
         return trainRepository.findById(identifier)
                 .or(() -> trainRepository.findByTrainNumber(identifier))
-                .orElseThrow(() -> new IllegalArgumentException("Train set not found: " + identifier));
+                .orElseThrow(() -> new TrainNotFoundException("Train set not found: " + identifier));
     }
 
     public TrainAsset updateTrainStatus(String trainId, TrainStatus newStatus) {
+        if (newStatus == null) {
+            throw new InvalidRequestException("Train status is required.");
+        }
         TrainAsset train = resolveTrainByIdOrNumber(trainId);
         TrainStatus oldStatus = train.getStatus();
         train.setStatus(newStatus);
@@ -150,52 +265,118 @@ public class FleetService {
                 train.setMileageAtLastServiceKm(train.getTotalMileageKm());
                 log.info("Train {} serviced - mileage watermark reset to {} km.", trainId, train.getTotalMileageKm());
             }
-            train.setCurrentDepot("Muttom Depot Yard");
-            train.setTrack("Yard Staging Bay 1-Track 1");
+            train.setCurrentDepot(properties.getDepot().getStandbyDepot());
+            train.setTrack(properties.getDepot().getStandbyDefaultTrack());
             train.setAssignedTripCode(null);
             train.setAssignedRoute(null);
         } else if (newStatus == TrainStatus.IN_MAINTENANCE) {
-            train.setCurrentDepot("Muttom Central Workshop");
-            train.setTrack("Workshop Repair Bay 1");
+            train.setCurrentDepot(properties.getDepot().getWorkshopDepot());
+            train.setTrack(properties.getDepot().getWorkshopDefaultTrack());
             train.setAssignedTripCode(null);
             train.setAssignedRoute(null);
         } else if (newStatus == TrainStatus.IN_SERVICE) {
-            train.setCurrentDepot("Mainline Corridor");
-            train.setTrack("Mainline Interlocking Block");
+            train.setCurrentDepot(properties.getDepot().getMainlineDepot());
+            train.setTrack(properties.getDepot().getMainlineDefaultTrack());
         }
 
         TrainAsset updated = trainRepository.save(train);
-        logAuditEntry(train.getTrainNumber(), oldStatus.name() + " -> " + newStatus.name(), "AUTOMATED ENGINE");
+        String oldName = oldStatus != null ? oldStatus.name() : "UNKNOWN";
+        logAuditEntry(train.getTrainNumber(), oldName + " -> " + newStatus.name(), "AUTOMATED ENGINE");
         return updated;
     }
 
     public TrainAsset assignTrainDuty(String trainId, String tripCode, String routeName) {
-        TrainAsset train = trainRepository.findById(trainId)
-                .orElseThrow(() -> new IllegalArgumentException("Train not found: " + trainId));
-
-        train.setAssignedTripCode(tripCode);
-        train.setAssignedRoute(routeName);
+        if (tripCode == null || tripCode.isBlank()) {
+            throw new InvalidRequestException("tripCode is required.");
+        }
+        if (routeName == null || routeName.isBlank()) {
+            throw new InvalidRequestException("routeName is required.");
+        }
+        TrainAsset train = getTrainById(trainId);
+        train.setAssignedTripCode(tripCode.trim());
+        train.setAssignedRoute(routeName.trim());
         return trainRepository.save(train);
     }
 
-    private List<TrainAsset> resolveTrainsInMaintenance(List<TrainAsset> all) {
-        Set<String> activeTicketTrains = maintenanceServiceClient.findTrainsWithActiveTickets();
-
+    /**
+     * Pure read-only classification of trains in the maintenance bucket.
+     * Does NOT mutate or save any database records.
+     */
+    private List<TrainAsset> classifyTrainsInMaintenance(List<TrainAsset> all, MaintenanceCheckResult maintResult) {
         List<TrainAsset> maintenanceTrains = new ArrayList<>();
         for (TrainAsset train : all) {
-            boolean hasActiveTicket = matchesAnyIdentifier(train, activeTicketTrains);
-            if (hasActiveTicket) {
+            boolean hasActiveTicket = maintResult.isAvailable()
+                    && matchesAnyIdentifier(train, maintResult.getActiveTrainIds());
+            if (hasActiveTicket || train.getStatus() == TrainStatus.IN_MAINTENANCE) {
                 maintenanceTrains.add(train);
-            } else if (train.getStatus() == TrainStatus.IN_MAINTENANCE) {
-
-                train.setStatus(TrainStatus.STANDBY);
-                train.setCurrentDepot("Muttom Depot Yard");
-                train.setTrack("Yard Staging Bay 1-Track 1");
-                trainRepository.save(train);
-                log.info("Auto-reconciled stale IN_MAINTENANCE train {} -> STANDBY in fleet database.", train.getId());
             }
         }
         return maintenanceTrains;
+    }
+
+    private boolean isTripAssignedToTrain(ScheduleTripDto trip, TrainAsset train) {
+        if (trip.getAssignedTrainId() == null || trip.getAssignedTrainId().isBlank()) {
+            return false;
+        }
+        String assigned = trip.getAssignedTrainId().trim().toUpperCase();
+        String id = train.getId() != null ? train.getId().trim().toUpperCase() : "";
+        String number = train.getTrainNumber() != null ? train.getTrainNumber().trim().toUpperCase() : "";
+        return assigned.equals(id) || (!number.isEmpty() && assigned.equals(number));
+    }
+
+    private Integer resolveTripMinutes(Integer explicitMinutes, String timeStr) {
+        if (explicitMinutes != null) {
+            return explicitMinutes;
+        }
+        if (timeStr == null || timeStr.isBlank()) {
+            return null;
+        }
+        try {
+            return parseTimePoint(timeStr, "tripTime").minutesOfDay;
+        } catch (InvalidRequestException e) {
+            return null;
+        }
+    }
+
+    private ParsedTimePoint parseTimePoint(String raw, String fieldName) {
+        if (raw == null || raw.isBlank()) {
+            throw new InvalidRequestException(fieldName + " is required.");
+        }
+        String trimmed = raw.trim();
+        try {
+            LocalDateTime ldt = LocalDateTime.parse(trimmed);
+            return new ParsedTimePoint(ldt.toLocalDate(), ldt, ldt.getHour() * 60 + ldt.getMinute());
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            Instant instant = Instant.parse(trimmed);
+            LocalDateTime ldt = LocalDateTime.ofInstant(instant, KOLKATA);
+            return new ParsedTimePoint(ldt.toLocalDate(), ldt, ldt.getHour() * 60 + ldt.getMinute());
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            LocalTime lt = LocalTime.parse(trimmed);
+            return new ParsedTimePoint(null, null, lt.getHour() * 60 + lt.getMinute());
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            LocalTime lt = LocalTime.parse(trimmed, AM_PM_TIME);
+            return new ParsedTimePoint(null, null, lt.getHour() * 60 + lt.getMinute());
+        } catch (DateTimeParseException ignored) {
+        }
+        throw new InvalidRequestException("Invalid " + fieldName + " format: '" + raw + "'. Expected HH:mm, h:mm a, or ISO-8601.");
+    }
+
+    private static final class ParsedTimePoint {
+        private final LocalDate date;
+        private final LocalDateTime dateTime;
+        private final int minutesOfDay;
+
+        private ParsedTimePoint(LocalDate date, LocalDateTime dateTime, int minutesOfDay) {
+            this.date = date;
+            this.dateTime = dateTime;
+            this.minutesOfDay = minutesOfDay;
+        }
     }
 
     private boolean matchesAnyIdentifier(TrainAsset train, Set<String> activeTicketTrains) {
@@ -215,23 +396,21 @@ public class FleetService {
             if (!actDigits.isEmpty()) {
                 try {
                     int actNum = Integer.parseInt(actDigits);
-
                     String idDigits = id.replaceAll("\\D+", "");
                     if (!idDigits.isEmpty() && Integer.parseInt(idDigits) == actNum) return true;
 
                     String numDigits = number.replaceAll("\\D+", "");
                     if (!numDigits.isEmpty() && Integer.parseInt(numDigits) == actNum) return true;
-                } catch (Exception ignored) {}
+                } catch (NumberFormatException ignored) {
+                }
             }
         }
         return false;
     }
 
+    @SuppressWarnings("unchecked")
     public Map<String, Object> requestOverride(String trainId, FleetOverrideRequest request) {
         TrainAsset train = getTrainById(trainId);
-        if (train == null) {
-            throw new IllegalArgumentException("Train " + trainId + " not found");
-        }
 
         String baseUrl = approverServiceUrl != null ? approverServiceUrl.trim() : "http://approver-service:8088";
         if (baseUrl.endsWith("/")) {
@@ -256,7 +435,8 @@ public class FleetService {
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, headers);
 
         try {
-            org.springframework.http.ResponseEntity<Map> response = restTemplate.postForEntity(url, entity, Map.class);
+            @SuppressWarnings("rawtypes")
+            ResponseEntity<Map> response = restTemplate.postForEntity(url, entity, Map.class);
             log.info("Successfully submitted FLEET_OVERRIDE approval task for train {} to approver-service", trainId);
             logAuditEntry(train.getTrainNumber() != null ? train.getTrainNumber() : trainId, "OVERRIDE_REQUESTED", "APPROVER_TASK");
             return response.getBody() != null ? (Map<String, Object>) response.getBody() : Map.of("status", "SUBMITTED", "trainId", trainId);
@@ -272,47 +452,4 @@ public class FleetService {
         String hash = "0x" + UUID.randomUUID().toString().substring(0, 8);
         ledgerRepository.save(new AuditLedgerEntry(id, timestamp, trainNumber, vector, opCode, hash));
     }
-
-    private static final String[] RIVER_NAMES = {
-        "Periyar", "Pamba", "Kabani", "Bhavani", "Chaliyar", "Bharathapuzha", "Meenachil",
-        "Kaveri", "Muvattupuzha", "Chalakkudy", "Achankovil", "Manimala", "Pamba-II",
-        "Neyyar", "Kallada", "Valapattanam", "Karatoya", "Gayathri", "Siruvani",
-        "Korapuzha", "Irikkur", "Thanikkudam", "Kuthiran", "Pennar", "Chaliyar-II"
-    };
-
-    private synchronized List<TrainAsset> getAllTrains() {
-        List<TrainAsset> all = trainRepository.findAll();
-        if (all != null && !all.isEmpty()) {
-            return all;
-        }
-
-        log.warn("Fleet database has 0 trainsets! Auto-seeding 25 KMRL trainsets into kmrl_fleet_db...");
-        List<TrainAsset> seeded = new ArrayList<>();
-        for (int i = 1; i <= 25; i++) {
-            String padId = String.format("%02d", i);
-            String id = "TS-" + padId;
-            String name = "KMRL Set " + padId + " (" + RIVER_NAMES[i - 1] + ")";
-
-            TrainStatus status = TrainStatus.STANDBY;
-            String depot = "Muttom Depot Yard";
-            String track = "Yard Staging Bay " + ((i - 1) / 3 + 1) + "-Track " + ((i - 1) % 3 + 1);
-            int health = 91 + (i % 8);
-            int brakePressure = 890 + (i * 2);
-
-            TrainAsset train = new TrainAsset(
-                id, name, "Alstom Metropolis 3-Car Rake", status,
-                depot, track, null, null, health,
-                "2026-08-01", brakePressure, 100000 + (i * 1250)
-            );
-            train.setMileageAtLastServiceKm(train.getTotalMileageKm());
-            try {
-                trainRepository.save(train);
-            } catch (Exception e) {
-                log.error("Failed to save auto-seeded train {}: {}", id, e.getMessage());
-            }
-            seeded.add(train);
-        }
-        return seeded;
-    }
-
 }

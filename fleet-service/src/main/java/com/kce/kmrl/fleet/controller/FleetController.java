@@ -9,7 +9,6 @@ import com.kce.kmrl.fleet.service.FleetService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -19,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -53,13 +53,15 @@ public class FleetController {
     }
 
     @GetMapping("/{trainId}/availability")
-    public ResponseEntity<java.util.Map<String, Object>> checkTrainAvailability(
+    public ResponseEntity<Map<String, Object>> checkTrainAvailability(
             @PathVariable String trainId,
             @RequestParam String start,
             @RequestParam String end) {
         boolean available = service.isTrainAvailable(trainId, start, end);
-        String reason = available ? "Train is operational and not in maintenance" : "Train is currently in maintenance or has active maintenance tickets";
-        java.util.Map<String, Object> response = new java.util.HashMap<>();
+        String reason = available
+                ? "Train is operational, cleared by maintenance, and conflict-free for the requested window"
+                : "Train is unavailable due to maintenance, conflicting schedule assignment, or unverified dependency status";
+        Map<String, Object> response = new HashMap<>();
         response.put("trainId", trainId);
         response.put("available", available);
         response.put("reason", reason);
@@ -70,7 +72,7 @@ public class FleetController {
     @PutMapping("/{trainId}/status")
     public ResponseEntity<TrainAsset> updateTrainStatus(
             @PathVariable String trainId,
-            @RequestBody StatusUpdateRequest request) {
+            @Valid @RequestBody StatusUpdateRequest request) {
         return ResponseEntity.ok(service.updateTrainStatus(trainId, request.getStatus()));
     }
 

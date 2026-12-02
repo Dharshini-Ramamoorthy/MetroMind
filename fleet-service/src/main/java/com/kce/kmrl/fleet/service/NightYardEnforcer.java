@@ -1,6 +1,7 @@
 package com.kce.kmrl.fleet.service;
 
 import com.kce.kmrl.fleet.client.ScheduleServiceClient;
+import com.kce.kmrl.fleet.config.FleetProperties;
 import com.kce.kmrl.fleet.model.TrainAsset;
 import com.kce.kmrl.fleet.model.TrainStatus;
 import com.kce.kmrl.fleet.repository.TrainAssetRepository;
@@ -18,26 +19,40 @@ import java.util.Set;
 public class NightYardEnforcer {
 
     private static final Logger log = LoggerFactory.getLogger(NightYardEnforcer.class);
-
     private static final ZoneId KOLKATA = ZoneId.of("Asia/Kolkata");
 
     private final TrainAssetRepository trainRepository;
     private final FleetService fleetService;
     private final ScheduleServiceClient scheduleServiceClient;
+    private final FleetProperties properties;
 
-    public NightYardEnforcer(TrainAssetRepository trainRepository, FleetService fleetService,
-                              ScheduleServiceClient scheduleServiceClient) {
+    public NightYardEnforcer(TrainAssetRepository trainRepository,
+                             FleetService fleetService,
+                             ScheduleServiceClient scheduleServiceClient,
+                             FleetProperties properties) {
         this.trainRepository = trainRepository;
         this.fleetService = fleetService;
         this.scheduleServiceClient = scheduleServiceClient;
+        this.properties = properties;
     }
 
     @Scheduled(fixedRateString = "${fleet.night-yard.check-interval-ms:180000}")
     public void enforceNightMaintenanceWindow() {
-        LocalTime now = LocalTime.now(KOLKATA);
-        int currentMinutes = now.getHour() * 60 + now.getMinute();
+        enforceNightMaintenanceWindowAt(LocalTime.now(KOLKATA));
+    }
 
-        boolean isNightMaintenanceWindow = currentMinutes >= 1380 || currentMinutes < 300;
+    /**
+     * Package-private helper allowing deterministic time-window testing.
+     */
+    void enforceNightMaintenanceWindowAt(LocalTime now) {
+        int currentMinutes = now.getHour() * 60 + now.getMinute();
+        int startMinutes = properties.getNightYard().getWindowStartHour() * 60;
+        int endMinutes = properties.getNightYard().getWindowEndHour() * 60;
+
+        boolean isNightMaintenanceWindow = startMinutes > endMinutes
+                ? (currentMinutes >= startMinutes || currentMinutes < endMinutes)
+                : (currentMinutes >= startMinutes && currentMinutes < endMinutes);
+
         if (!isNightMaintenanceWindow) {
             return;
         }
@@ -47,15 +62,22 @@ public class NightYardEnforcer {
             return;
         }
 
-        Set<String> protectedTrainIds = scheduleServiceClient.findTrainIdsWithInProgressTrip();
+        ScheduleServiceClient.ScheduleCheckResult scheduleResult =
+                scheduleServiceClient.findInProgressTrainIdsResult();
+        if (!scheduleResult.isAvailable()) {
+            log.warn("Night Maintenance Window: schedule-service unavailable — skipping automatic " +
+                    "IN_SERVICE -> STANDBY transition for {} train(s) to avoid recalling active trips.",
+                    stillInService.size());
+            return;
+        }
 
+        Set<String> protectedTrainIds = scheduleResult.getTrainIds();
         int flipped = 0;
         for (TrainAsset train : stillInService) {
             String trainId = train.getId() != null ? train.getId().trim().toUpperCase() : null;
             if (trainId != null && protectedTrainIds.contains(trainId)) {
-                log.info("Night Maintenance Window: leaving train {} IN_SERVICE - schedule-service " +
-                        "reports it still has an in-progress trip (ACTIVE/DELAYED). Will be released to " +
-                        "STANDBY by schedule-service itself once that trip completes.", train.getId());
+                log.info("Night Maintenance Window: leaving train {} IN_SERVICE — schedule-service " +
+                        "reports an in-progress trip (ACTIVE/DELAYED).", train.getId());
                 continue;
             }
             fleetService.updateTrainStatus(train.getId(), TrainStatus.STANDBY);
@@ -63,9 +85,9 @@ public class NightYardEnforcer {
         }
 
         if (flipped > 0) {
-            log.info("Night Maintenance Window active — returned {} in-service train(s) to Muttom Yard Standby " +
+            log.info("Night Maintenance Window active — returned {} in-service train(s) to {} " +
                     "({} left running to finish an in-progress trip).",
-                    flipped, stillInService.size() - flipped);
+                    flipped, properties.getDepot().getStandbyDepot(), stillInService.size() - flipped);
         }
     }
 }
