@@ -26,6 +26,10 @@ public class Maintenance {
     private String cofSubmittedBy;
     private Instant cofSubmittedAt;
     private boolean approvalSubmissionFailed = false;
+    private boolean fleetStatusSyncFailed = false;
+    private String pendingFleetStatus;
+    private Instant activationClaimedAt;
+    private String activationClaimOwner;
 
     public Maintenance() {}
 
@@ -63,4 +67,12 @@ public class Maintenance {
     public void setCofSubmittedAt(Instant cofSubmittedAt) { this.cofSubmittedAt = cofSubmittedAt; }
     public boolean isApprovalSubmissionFailed() { return approvalSubmissionFailed; }
     public void setApprovalSubmissionFailed(boolean v) { this.approvalSubmissionFailed = v; }
+    public boolean isFleetStatusSyncFailed() { return fleetStatusSyncFailed; }
+    public void setFleetStatusSyncFailed(boolean fleetStatusSyncFailed) { this.fleetStatusSyncFailed = fleetStatusSyncFailed; }
+    public String getPendingFleetStatus() { return pendingFleetStatus; }
+    public void setPendingFleetStatus(String pendingFleetStatus) { this.pendingFleetStatus = pendingFleetStatus; }
+    public Instant getActivationClaimedAt() { return activationClaimedAt; }
+    public void setActivationClaimedAt(Instant activationClaimedAt) { this.activationClaimedAt = activationClaimedAt; }
+    public String getActivationClaimOwner() { return activationClaimOwner; }
+    public void setActivationClaimOwner(String activationClaimOwner) { this.activationClaimOwner = activationClaimOwner; }
 }

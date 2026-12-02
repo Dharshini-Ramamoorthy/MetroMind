@@ -13,4 +13,5 @@ public interface MaintenanceRepository extends MongoRepository<Maintenance, Stri
     List<Maintenance> findByTrainNumber(String trainNumber);
     List<Maintenance> findByStatusAndPlannedMaintenanceDateLessThanEqual(
         MaintenanceStatus status, LocalDate date);
+    List<Maintenance> findByFleetStatusSyncFailedTrue();
 }

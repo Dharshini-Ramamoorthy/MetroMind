@@ -7,6 +7,7 @@ import com.kce.kmrl.entity.Maintenance;
 import com.kce.kmrl.entity.MaintenanceStatus;
 import com.kce.kmrl.entity.RepairType;
 import com.kce.kmrl.entity.TrainWithdrawalStatus;
+import com.kce.kmrl.exception.DependentServiceUnavailableException;
 import com.kce.kmrl.exception.InvalidRequestException;
 import com.kce.kmrl.exception.TicketNotFoundException;
 import com.kce.kmrl.exception.WithdrawalFailedException;
@@ -16,9 +17,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -30,11 +38,16 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.client.ExpectedCount.manyTimes;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
 class MaintenanceServiceImplTest {
 
     private MaintenanceRepository repository;
+    private MongoTemplate mongoTemplate;
+    private MockRestServiceServer mockServer;
     private MaintenanceServiceImpl service;
 
     @TempDir
@@ -43,8 +56,16 @@ class MaintenanceServiceImplTest {
     @BeforeEach
     void setUp() {
         repository = Mockito.mock(MaintenanceRepository.class);
+        mongoTemplate = Mockito.mock(MongoTemplate.class);
         RestClient.Builder restClientBuilder = RestClient.builder();
-        service = new MaintenanceServiceImpl(repository, restClientBuilder, cofUploadDir.toString(), "");
+        mockServer = MockRestServiceServer.bindTo(restClientBuilder).ignoreExpectOrder(true).build();
+        service = new MaintenanceServiceImpl(repository, restClientBuilder, cofUploadDir.toString(), "", mongoTemplate);
+    }
+
+    private void stubFleetVerifyOk(String trainNumber) {
+        mockServer.expect(manyTimes(), requestTo("http://fleet-service/api/v1/fleet/" + trainNumber))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess());
     }
 
     private MultipartFile validCofDocument() {
@@ -63,6 +84,7 @@ class MaintenanceServiceImplTest {
 
         @Test
         void createsScheduledTicket_withFutureDate() {
+            stubFleetVerifyOk("KMRL-101");
             CreateTicketRequest req = new CreateTicketRequest();
             req.setTrainNumber("KMRL-101");
             req.setDescription("Routine brake inspection");
@@ -91,6 +113,7 @@ class MaintenanceServiceImplTest {
 
         @Test
         void defaultsRoutineCheckPlannedDateToTomorrow_whenOmitted() {
+            stubFleetVerifyOk("KMRL-102");
             CreateTicketRequest req = new CreateTicketRequest();
             req.setTrainNumber("KMRL-102");
             req.setDescription("Routine check without explicit date");
@@ -116,6 +139,7 @@ class MaintenanceServiceImplTest {
 
         @Test
         void rejectsRoutineCheck_withTodayDate() {
+            stubFleetVerifyOk("KMRL-103B");
             CreateTicketRequest req = new CreateTicketRequest();
             req.setTrainNumber("KMRL-103B");
             req.setDescription("Today is not strictly future");
@@ -130,6 +154,7 @@ class MaintenanceServiceImplTest {
 
         @Test
         void rejectsRoutineCheck_withPastDate() {
+            stubFleetVerifyOk("KMRL-103");
             CreateTicketRequest req = new CreateTicketRequest();
             req.setTrainNumber("KMRL-103");
             req.setDescription("Past date");
@@ -144,6 +169,7 @@ class MaintenanceServiceImplTest {
 
         @Test
         void rejectsOtherRepairType_withPlannedDate() {
+            stubFleetVerifyOk("KMRL-104");
             CreateTicketRequest req = new CreateTicketRequest();
             req.setTrainNumber("KMRL-104");
             req.setDescription("Corrective with date");
@@ -231,6 +257,9 @@ class MaintenanceServiceImplTest {
 
         @Test
         void acceptsCompleted_fromPendingClosure() {
+            mockServer.expect(manyTimes(), requestTo("http://fleet-service/api/v1/fleet/KMRL-400/status"))
+                    .andExpect(method(HttpMethod.PUT))
+                    .andRespond(withSuccess());
             Maintenance ticket = buildTicket("ad-001", "KMRL-400", MaintenanceStatus.PENDING_CLOSURE);
             when(repository.findById("ad-001")).thenReturn(Optional.of(ticket));
             when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
@@ -299,6 +328,9 @@ class MaintenanceServiceImplTest {
 
         @Test
         void acceptsCoF_withValidDocument() {
+            mockServer.expect(manyTimes(), requestTo("http://approver-service/api/approver/tasks/submit"))
+                    .andExpect(method(HttpMethod.POST))
+                    .andRespond(withSuccess());
             Maintenance ticket = buildTicket("cof-ok", "KMRL-503", MaintenanceStatus.IN_PROGRESS);
             when(repository.findById("cof-ok")).thenReturn(Optional.of(ticket));
             when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
@@ -369,6 +401,9 @@ class MaintenanceServiceImplTest {
 
         @Test
         void allowsDeletionOfInProgressTicket() {
+            mockServer.expect(manyTimes(), requestTo("http://fleet-service/api/v1/fleet/KMRL-702/status"))
+                    .andExpect(method(HttpMethod.PUT))
+                    .andRespond(withSuccess());
             Maintenance ticket = buildTicket("del-ip", "KMRL-702", MaintenanceStatus.IN_PROGRESS);
             ticket.setTrainPulled(true);
             when(repository.findById("del-ip")).thenReturn(Optional.of(ticket));
@@ -481,6 +516,156 @@ class MaintenanceServiceImplTest {
                 MaintenanceStatus.assertValidTransition(MaintenanceStatus.CANCELLED, MaintenanceStatus.OPEN));
         assertThrows(InvalidRequestException.class, () ->
                 MaintenanceStatus.assertValidTransition(MaintenanceStatus.SCHEDULED, MaintenanceStatus.COMPLETED));
+    }
+
+    @Nested
+    class DependencyAndAutoActivation {
+
+        @Test
+        void autoActivate_preservesScheduledAndMarksWithdrawalFailed_whenScheduleFails() {
+            Maintenance ticket = buildTicketWithRepairType(
+                    "auto-fail", "KMRL-801", MaintenanceStatus.SCHEDULED, RepairType.ROUTINE_CHECK);
+            ticket.setPlannedMaintenanceDate(LocalDate.now());
+
+            when(repository.findByStatusAndPlannedMaintenanceDateLessThanEqual(
+                    eq(MaintenanceStatus.SCHEDULED), any(LocalDate.class)))
+                    .thenReturn(List.of(ticket));
+            when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                    any(FindAndModifyOptions.class), eq(Maintenance.class)))
+                    .thenReturn(ticket);
+            when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+            mockServer.expect(requestTo("http://schedule-service/api/v1/schedule/trips/withdraw-train"))
+                    .andExpect(method(HttpMethod.POST))
+                    .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+
+            service.autoActivateScheduledMaintenance();
+
+            assertEquals(MaintenanceStatus.SCHEDULED, ticket.getStatus());
+            assertFalse(ticket.isTrainPulled());
+            assertEquals(TrainWithdrawalStatus.WITHDRAWAL_FAILED, ticket.getWithdrawalStatus());
+            assertNull(ticket.getTrainPulledAt());
+            mockServer.verify();
+        }
+
+        @Test
+        void autoActivate_transitionsToInProgressAndUpdatesFleet_whenScheduleSucceeds() {
+            Maintenance ticket = buildTicketWithRepairType(
+                    "auto-ok", "KMRL-802", MaintenanceStatus.SCHEDULED, RepairType.ROUTINE_CHECK);
+            ticket.setPlannedMaintenanceDate(LocalDate.now());
+
+            when(repository.findByStatusAndPlannedMaintenanceDateLessThanEqual(
+                    eq(MaintenanceStatus.SCHEDULED), any(LocalDate.class)))
+                    .thenReturn(List.of(ticket));
+            when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                    any(FindAndModifyOptions.class), eq(Maintenance.class)))
+                    .thenReturn(ticket);
+            when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+            mockServer.expect(requestTo("http://schedule-service/api/v1/schedule/trips/withdraw-train"))
+                    .andExpect(method(HttpMethod.POST))
+                    .andRespond(withSuccess());
+            mockServer.expect(requestTo("http://fleet-service/api/v1/fleet/KMRL-802/status"))
+                    .andExpect(method(HttpMethod.PUT))
+                    .andRespond(withSuccess());
+
+            service.autoActivateScheduledMaintenance();
+
+            assertEquals(MaintenanceStatus.IN_PROGRESS, ticket.getStatus());
+            assertTrue(ticket.isTrainPulled());
+            assertEquals(TrainWithdrawalStatus.PULLED, ticket.getWithdrawalStatus());
+            assertNotNull(ticket.getTrainPulledAt());
+            assertFalse(ticket.isFleetStatusSyncFailed());
+            mockServer.verify();
+        }
+
+        @Test
+        void autoActivate_skipsTicketAlreadyClaimedByAnotherInstance() {
+            Maintenance ticket = buildTicketWithRepairType(
+                    "auto-dup", "KMRL-803", MaintenanceStatus.SCHEDULED, RepairType.ROUTINE_CHECK);
+            ticket.setPlannedMaintenanceDate(LocalDate.now());
+
+            when(repository.findByStatusAndPlannedMaintenanceDateLessThanEqual(
+                    eq(MaintenanceStatus.SCHEDULED), any(LocalDate.class)))
+                    .thenReturn(List.of(ticket));
+            // Second instance fails atomic claim (returns null)
+            when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                    any(FindAndModifyOptions.class), eq(Maintenance.class)))
+                    .thenReturn(null);
+
+            service.autoActivateScheduledMaintenance();
+
+            assertEquals(MaintenanceStatus.SCHEDULED, ticket.getStatus());
+            verify(repository, never()).save(any());
+            mockServer.verify();
+        }
+
+        @Test
+        void verifyTrain_throwsServiceUnavailable_whenFleetServiceDown() {
+            CreateTicketRequest req = new CreateTicketRequest();
+            req.setTrainNumber("KMRL-804");
+            req.setDescription("Fleet unreachable");
+            req.setRepairType(RepairType.ROUTINE_CHECK);
+            req.setPlannedMaintenanceDate(LocalDate.now().plusDays(1));
+            req.setCreatedBy("mds-user");
+
+            when(repository.findByTrainNumber("KMRL-804")).thenReturn(List.of());
+            mockServer.expect(requestTo("http://fleet-service/api/v1/fleet/KMRL-804"))
+                    .andExpect(method(HttpMethod.GET))
+                    .andRespond(req1 -> { throw new ResourceAccessException("Connection refused"); });
+
+            assertThrows(DependentServiceUnavailableException.class, () -> service.createTicket(req));
+            verify(repository, never()).save(any());
+        }
+
+        @Test
+        void verifyTrain_throwsInvalidRequest_whenFleetReturns404() {
+            CreateTicketRequest req = new CreateTicketRequest();
+            req.setTrainNumber("KMRL-404");
+            req.setDescription("Unknown train");
+            req.setRepairType(RepairType.ROUTINE_CHECK);
+            req.setPlannedMaintenanceDate(LocalDate.now().plusDays(1));
+            req.setCreatedBy("mds-user");
+
+            when(repository.findByTrainNumber("KMRL-404")).thenReturn(List.of());
+            mockServer.expect(requestTo("http://fleet-service/api/v1/fleet/KMRL-404"))
+                    .andExpect(method(HttpMethod.GET))
+                    .andRespond(withStatus(HttpStatus.NOT_FOUND));
+
+            assertThrows(InvalidRequestException.class, () -> service.createTicket(req));
+            verify(repository, never()).save(any());
+        }
+
+        @Test
+        void fleetStatusSyncFailure_isMarkedVisibleAndRecoverableWithoutReWithdrawing() {
+            Maintenance ticket = buildTicket("sync-1", "KMRL-805", MaintenanceStatus.PENDING_CLOSURE);
+            when(repository.findById("sync-1")).thenReturn(Optional.of(ticket));
+            when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+            // 1. Fleet PUT fails during approval completion
+            mockServer.expect(requestTo("http://fleet-service/api/v1/fleet/KMRL-805/status"))
+                    .andExpect(method(HttpMethod.PUT))
+                    .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+
+            MaintenanceResponse res = service.applyApproverDecision("sync-1", "COMPLETED", "Approved");
+            assertEquals(MaintenanceStatus.COMPLETED, res.getStatus());
+            assertTrue(res.isFleetStatusSyncFailed());
+            assertEquals("STANDBY", res.getPendingFleetStatus());
+
+            // 2. Retry succeeds without calling schedule withdrawal
+            mockServer.verify();
+            mockServer.reset();
+            when(repository.findByFleetStatusSyncFailedTrue()).thenReturn(List.of(ticket));
+            mockServer.expect(requestTo("http://fleet-service/api/v1/fleet/KMRL-805/status"))
+                    .andExpect(method(HttpMethod.PUT))
+                    .andRespond(withSuccess());
+
+            service.retryPendingFleetStatusSync();
+
+            assertFalse(ticket.isFleetStatusSyncFailed());
+            assertNull(ticket.getPendingFleetStatus());
+            mockServer.verify();
+        }
     }
 
     private Maintenance buildTicket(String id, String trainNumber, MaintenanceStatus status) {

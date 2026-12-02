@@ -29,6 +29,13 @@ public class GlobalExceptionHandler {
             .body(new ErrorResponse(HttpStatus.BAD_GATEWAY.value(), ex.getMessage()));
     }
 
+    @ExceptionHandler(DependentServiceUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handleDependentServiceUnavailable(DependentServiceUnavailableException ex) {
+        return ResponseEntity
+            .status(HttpStatus.SERVICE_UNAVAILABLE)
+            .body(new ErrorResponse(HttpStatus.SERVICE_UNAVAILABLE.value(), ex.getMessage()));
+    }
+
     @ExceptionHandler(InvalidRequestException.class)
     public ResponseEntity<ErrorResponse> handleInvalidRequest(InvalidRequestException ex) {
         return ResponseEntity
