@@ -23,7 +23,6 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Service
@@ -36,7 +35,6 @@ public class DynamicScheduleEngine {
     private final ResilientMaintenanceClient maintenanceClient;
     private final ScheduleSafetyValidator safetyValidator;
     private final MongoTemplate mongoTemplate;
-    private final Set<String> inMemoryTripClaims = ConcurrentHashMap.newKeySet();
 
     public DynamicScheduleEngine(ScheduleTripRepository tripRepository,
                                  ResilientFleetClient fleetClient,
@@ -170,24 +168,34 @@ public class DynamicScheduleEngine {
         return null;
     }
 
-    private boolean tryClaimTripTransition(ScheduleTrip trip, TripStatus expectedStatus, TripStatus targetStatus) {
+    private boolean tryClaimTripTransition(ScheduleTrip trip, TripStatus expectedStatus,
+                                           TripStatus targetStatus, Map<String, Object> extraFields) {
         if (trip == null || trip.getId() == null) return false;
         if (mongoTemplate != null) {
             Query query = Query.query(Criteria.where("_id").is(trip.getId()).and("status").is(expectedStatus));
             Update update = new Update()
                     .set("status", targetStatus)
                     .set("changedAt", Instant.now());
+            if (extraFields != null) {
+                extraFields.forEach(update::set);
+            }
             ScheduleTrip claimed = mongoTemplate.findAndModify(
                     query, update, FindAndModifyOptions.options().returnNew(true), ScheduleTrip.class);
             return claimed != null;
         }
-        String claimKey = trip.getId() + ":" + expectedStatus + "->" + targetStatus;
-        return inMemoryTripClaims.add(claimKey);
+        synchronized (trip.getId().intern()) {
+            if (trip.getStatus() != expectedStatus) {
+                return false;
+            }
+            trip.setStatus(targetStatus);
+            trip.setChangedAt(Instant.now());
+            return true;
+        }
     }
 
     private void handleMissed(ScheduleTrip trip) {
         TripStatus expected = trip.getStatus();
-        if (!tryClaimTripTransition(trip, expected, TripStatus.MISSED)) {
+        if (!tryClaimTripTransition(trip, expected, TripStatus.MISSED, null)) {
             return;
         }
         trip.setStatus(TripStatus.MISSED);
@@ -200,17 +208,19 @@ public class DynamicScheduleEngine {
     private void handleAutoDispatch(ScheduleTrip trip, List<TrainAssetDto> standbyTrains, List<ScheduleTrip> todaysTrips) {
         TripStatus originalStatus = trip.getStatus();
         String trainId = trip.getAssignedTrainId();
+        String trainName = trip.getAssignedTrainName();
+        boolean newlyAssigned = false;
 
-        if (trainId == null) {
+        if (!hasText(trainId)) {
             TrainAssetDto best = selectBestStandbyTrainForTrip(trip, standbyTrains, todaysTrips);
             if (best != null) {
                 trainId = best.getId();
-                trip.setAssignedTrainId(trainId);
-                trip.setAssignedTrainName(hasText(best.getTrainNumber()) ? best.getTrainNumber() : best.getId());
+                trainName = hasText(best.getTrainNumber()) ? best.getTrainNumber() : best.getId();
+                newlyAssigned = true;
             }
         }
 
-        if (trainId != null) {
+        if (hasText(trainId)) {
             boolean available = false;
             try {
                 available = fleetClient.checkTrainAvailability(trainId, trip.getStartTime(), trip.getEndTime());
@@ -219,27 +229,48 @@ public class DynamicScheduleEngine {
             }
 
             if (available) {
-                if (!tryClaimTripTransition(trip, originalStatus, TripStatus.ACTIVE)) {
+                Map<String, Object> dispatchFields = new LinkedHashMap<>();
+                if (newlyAssigned) {
+                    dispatchFields.put("assignedTrainId", trainId);
+                    dispatchFields.put("assignedTrainName", trainName);
+                    dispatchFields.put("assignmentStatus", "ASSIGNED");
+                    dispatchFields.put("assignmentReason", "Auto-dispatched standby train " + trainName);
+                }
+                if (!tryClaimTripTransition(trip, originalStatus, TripStatus.ACTIVE, dispatchFields)) {
                     return;
                 }
+                if (newlyAssigned) {
+                    trip.setAssignedTrainId(trainId);
+                    trip.setAssignedTrainName(trainName);
+                    trip.setAssignmentStatus("ASSIGNED");
+                    trip.setAssignmentReason("Auto-dispatched standby train " + trainName);
+                }
+
                 boolean fleetUpdated = fleetClient.updateTrainStatus(trainId, "IN_SERVICE");
                 if (!fleetUpdated) {
-                    // Roll back ACTIVE claim to AWAITING_REPLACEMENT if Fleet update failed
+                    // Roll back ACTIVE claim to AWAITING_REPLACEMENT while preserving the selected train assignment
+                    String abortReason = "Dispatch aborted: fleet-service failed to mark train " + trainId + " IN_SERVICE.";
+                    tryClaimTripTransition(trip, TripStatus.ACTIVE, TripStatus.AWAITING_REPLACEMENT,
+                            Map.of("changeReason", abortReason));
                     trip.setStatus(TripStatus.AWAITING_REPLACEMENT);
-                    trip.setChangeReason("Dispatch aborted: fleet-service failed to mark train " + trainId + " IN_SERVICE.");
-                    tripRepository.save(trip);
+                    trip.setChangeReason(abortReason);
+                    if (mongoTemplate == null) {
+                        tripRepository.save(trip);
+                    }
                     log.error("AUTO DISPATCH ABORTED: fleet-service status update failed for train {} on trip {}.",
                             trainId, trip.getTripCode());
                     return;
                 }
                 trip.setStatus(TripStatus.ACTIVE);
-                tripRepository.save(trip);
+                if (mongoTemplate == null) {
+                    tripRepository.save(trip);
+                }
                 log.info("AUTO DISPATCH: Trip {} dispatched on train {}.", trip.getTripCode(), trainId);
                 return;
             }
         }
 
-        if (!tryClaimTripTransition(trip, originalStatus, TripStatus.AWAITING_REPLACEMENT)) {
+        if (!tryClaimTripTransition(trip, originalStatus, TripStatus.AWAITING_REPLACEMENT, null)) {
             return;
         }
         trip.setStatus(TripStatus.AWAITING_REPLACEMENT);
@@ -251,7 +282,7 @@ public class DynamicScheduleEngine {
 
     private void handleAutoComplete(ScheduleTrip trip) {
         TripStatus expected = trip.getStatus();
-        if (!tryClaimTripTransition(trip, expected, TripStatus.COMPLETED)) {
+        if (!tryClaimTripTransition(trip, expected, TripStatus.COMPLETED, null)) {
             return;
         }
         String trainId = trip.getAssignedTrainId();

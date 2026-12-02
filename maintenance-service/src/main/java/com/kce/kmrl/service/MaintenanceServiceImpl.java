@@ -39,6 +39,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -50,9 +51,6 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     private static final String SYSTEM_USER_ID   = "maintenance-service";
     private static final String SYSTEM_USER_ROLE = "SYSTEM";
 
-    private static final Set<MaintenanceStatus> RELEASES_TO_STANDBY =
-            EnumSet.of(MaintenanceStatus.COMPLETED, MaintenanceStatus.CANCELLED);
-
     private static final Set<MaintenanceStatus> UNRESOLVED =
             EnumSet.of(MaintenanceStatus.OPEN, MaintenanceStatus.SCHEDULED,
                        MaintenanceStatus.IN_PROGRESS, MaintenanceStatus.PENDING_CLOSURE);
@@ -61,8 +59,18 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             Set.of(".pdf", ".png", ".jpg", ".jpeg");
 
     private static final String TRAIN_CREATION_LOCK_COLLECTION = "maintenance_train_locks";
-    private static final long ACTIVATION_CLAIM_TTL_SECONDS = 120L;
-    private static final long CREATION_LOCK_TTL_SECONDS = 30L;
+
+    @Value("${maintenance.operational.timezone:Asia/Kolkata}")
+    private String operationalTimezone = "Asia/Kolkata";
+
+    @Value("${maintenance.activation-claim.ttl-seconds:120}")
+    private long activationClaimTtlSeconds = 120L;
+
+    @Value("${maintenance.creation-lock.ttl-seconds:60}")
+    private long creationLockTtlSeconds = 60L;
+
+    @Value("${maintenance.cof.max-file-size-bytes:10485760}")
+    private long maxCofFileSizeBytes = 10_485_760L;
 
     private final MaintenanceRepository maintenanceRepository;
     private final RestClient loadBalancedRestClient;
@@ -109,8 +117,13 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             mongoTemplate.indexOps(TRAIN_CREATION_LOCK_COLLECTION)
                     .ensureIndex(new Index("expiresAt", Sort.Direction.ASC).expire(0));
         } catch (Exception e) {
-            log.warn("Could not ensure indexes on {}: {}", TRAIN_CREATION_LOCK_COLLECTION, e.getMessage());
+            throw new IllegalStateException(
+                    "Failed to ensure distributed lock indexes on " + TRAIN_CREATION_LOCK_COLLECTION + ": " + e.getMessage(), e);
         }
+    }
+
+    private LocalDate todayKolkata() {
+        return LocalDate.now(ZoneId.of(operationalTimezone));
     }
 
     @Override
@@ -149,7 +162,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             Map<String, Object> doc = new HashMap<>();
             doc.put("trainNumber", normalized);
             doc.put("holderId", lockHolder);
-            doc.put("expiresAt", now.plusSeconds(CREATION_LOCK_TTL_SECONDS));
+            doc.put("expiresAt", now.plusSeconds(creationLockTtlSeconds));
             mongoTemplate.insert(doc, TRAIN_CREATION_LOCK_COLLECTION);
         } catch (DuplicateKeyException e) {
             throw new InvalidRequestException("A maintenance ticket is already being created for train " + trainNumber + ". Please retry.");
@@ -171,11 +184,12 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     }
 
     private MaintenanceResponse createRoutineCheckTicket(CreateTicketRequest request) {
+        LocalDate today = todayKolkata();
         LocalDate plannedDate = request.getPlannedMaintenanceDate();
         if (plannedDate == null) {
-            plannedDate = LocalDate.now().plusDays(1);
+            plannedDate = today.plusDays(1);
         }
-        if (!plannedDate.isAfter(LocalDate.now())) {
+        if (!plannedDate.isAfter(today)) {
             throw new InvalidRequestException("plannedMaintenanceDate must be a future date (received: " + plannedDate + ").");
         }
         Maintenance m = new Maintenance();
@@ -232,9 +246,10 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         if (ticket.getStatus() != MaintenanceStatus.SCHEDULED) {
             throw new InvalidRequestException("begin-routine-maintenance requires status SCHEDULED. Current: " + ticket.getStatus());
         }
+        LocalDate today = todayKolkata();
         LocalDate plannedDate = ticket.getPlannedMaintenanceDate();
-        if (LocalDate.now().isBefore(plannedDate)) {
-            throw new InvalidRequestException("Cannot begin routine maintenance before planned date " + plannedDate + " (today is " + LocalDate.now() + ").");
+        if (today.isBefore(plannedDate)) {
+            throw new InvalidRequestException("Cannot begin routine maintenance before planned date " + plannedDate + " (today is " + today + ").");
         }
         ticket.setWithdrawalStatus(TrainWithdrawalStatus.WITHDRAWAL_PENDING);
         ticket = maintenanceRepository.save(ticket);
@@ -274,13 +289,14 @@ public class MaintenanceServiceImpl implements MaintenanceService {
 
     @Scheduled(fixedRate = 20000)
     public void autoActivateScheduledMaintenance() {
-        LocalDate today = LocalDate.now();
+        LocalDate today = todayKolkata();
         List<Maintenance> scheduled = maintenanceRepository.findByStatusAndPlannedMaintenanceDateLessThanEqual(
                 MaintenanceStatus.SCHEDULED, today);
-        for (Maintenance ticket : scheduled) {
-            if (!tryClaimForActivation(ticket)) {
+        for (Maintenance candidate : scheduled) {
+            Maintenance ticket = tryClaimForActivation(candidate);
+            if (ticket == null) {
                 log.debug("Scheduled ticket {} already claimed for activation by another worker/instance; skipping.",
-                        ticket.getId());
+                        candidate.getId());
                 continue;
             }
             try {
@@ -297,7 +313,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
                     ticket.setTrainPulled(false);
                     ticket.setWithdrawalStatus(TrainWithdrawalStatus.WITHDRAWAL_FAILED);
                     ticket.setStatus(MaintenanceStatus.SCHEDULED);
-                    maintenanceRepository.save(ticket);
+                    ticket = maintenanceRepository.save(ticket);
                     continue;
                 }
                 Maintenance saved = completeWithdrawalAndPersist(ticket);
@@ -310,13 +326,13 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         }
     }
 
-    private boolean tryClaimForActivation(Maintenance ticket) {
+    private Maintenance tryClaimForActivation(Maintenance ticket) {
         if (ticket == null || ticket.getId() == null) {
-            return false;
+            return null;
         }
         if (mongoTemplate != null) {
             Instant now = Instant.now();
-            Instant staleCutoff = now.minusSeconds(ACTIVATION_CLAIM_TTL_SECONDS);
+            Instant staleCutoff = now.minusSeconds(activationClaimTtlSeconds);
             Query query = Query.query(new Criteria().andOperator(
                     Criteria.where("_id").is(ticket.getId()),
                     Criteria.where("status").is(MaintenanceStatus.SCHEDULED),
@@ -328,11 +344,10 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             Update update = new Update()
                     .set("activationClaimedAt", now)
                     .set("activationClaimOwner", instanceId);
-            Maintenance claimed = mongoTemplate.findAndModify(
+            return mongoTemplate.findAndModify(
                     query, update, FindAndModifyOptions.options().returnNew(true), Maintenance.class);
-            return claimed != null;
         }
-        return inMemoryClaims.add(ticket.getId());
+        return inMemoryClaims.add(ticket.getId()) ? ticket : null;
     }
 
     private void releaseActivationClaim(Maintenance ticket) {
@@ -363,6 +378,22 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         for (Maintenance ticket : failedSyncs) {
             String target = ticket.getPendingFleetStatus();
             if (target == null || target.isBlank()) {
+                continue;
+            }
+            if ((ticket.getStatus() == MaintenanceStatus.COMPLETED || ticket.getStatus() == MaintenanceStatus.CANCELLED)
+                    && !"STANDBY".equalsIgnoreCase(target)) {
+                log.info("Skipping obsolete pending Fleet status '{}' for {} ticket {}",
+                        target, ticket.getStatus(), ticket.getId());
+                ticket.setFleetStatusSyncFailed(false);
+                ticket.setPendingFleetStatus(null);
+                maintenanceRepository.save(ticket);
+                continue;
+            }
+            if (ticket.getStatus() == MaintenanceStatus.IN_PROGRESS && "STANDBY".equalsIgnoreCase(target)) {
+                log.info("Skipping obsolete pending STANDBY sync for IN_PROGRESS ticket {}", ticket.getId());
+                ticket.setFleetStatusSyncFailed(false);
+                ticket.setPendingFleetStatus(null);
+                maintenanceRepository.save(ticket);
                 continue;
             }
             syncFleetTrainStatus(ticket, target);
@@ -428,17 +459,34 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         }
         String engineer = (request != null && request.getEngineerName() != null && !request.getEngineerName().isBlank())
                 ? request.getEngineerName() : "MaintenanceEngineer";
+        if (mongoTemplate != null) {
+            Query claimQuery = Query.query(Criteria.where("_id").is(ticketId)
+                    .and("status").is(MaintenanceStatus.IN_PROGRESS));
+            Update claimUpdate = new Update().set("status", MaintenanceStatus.PENDING_CLOSURE);
+            Maintenance claimed = mongoTemplate.findAndModify(
+                    claimQuery, claimUpdate, FindAndModifyOptions.options().returnNew(true), Maintenance.class);
+            if (claimed == null) {
+                throw new InvalidRequestException("Certificate of Fitness submission already in progress or ticket is no longer IN_PROGRESS.");
+            }
+            ticket = claimed;
+        }
         String storedFileName = storeCofDocument(document, ticketId);
-        ticket.setStatus(MaintenanceStatus.PENDING_CLOSURE);
-        ticket.setCofSubmittedBy(engineer);
-        ticket.setCofSubmittedAt(Instant.now());
-        ticket.setCofDocumentStoredFileName(storedFileName);
-        ticket.setCofDocumentOriginalFileName(document.getOriginalFilename());
-        ticket.setApprovalSubmissionFailed(false);
-        Maintenance saved = maintenanceRepository.save(ticket);
-        String idempotencyKey = "CERTIFICATE_OF_FITNESS:" + saved.getId();
-        saved.setApprovalIdempotencyKey(idempotencyKey);
-        saved = maintenanceRepository.save(saved);
+        Maintenance saved;
+        try {
+            ticket.setStatus(MaintenanceStatus.PENDING_CLOSURE);
+            ticket.setCofSubmittedBy(engineer);
+            ticket.setCofSubmittedAt(Instant.now());
+            ticket.setCofDocumentStoredFileName(storedFileName);
+            ticket.setCofDocumentOriginalFileName(document.getOriginalFilename());
+            ticket.setApprovalSubmissionFailed(false);
+            String idempotencyKey = "CERTIFICATE_OF_FITNESS:" + ticket.getId();
+            ticket.setApprovalIdempotencyKey(idempotencyKey);
+            saved = maintenanceRepository.save(ticket);
+        } catch (Exception saveEx) {
+            deleteCofFileQuietly(storedFileName);
+            throw saveEx;
+        }
+        String idempotencyKey = saved.getApprovalIdempotencyKey();
         String remarks = (request != null && request.getRemarks() != null) ? request.getRemarks() : "";
         String description = "Maintenance work completed by " + engineer + " for train " + saved.getTrainNumber() + ". Requesting operational clearance." + (!remarks.isBlank() ? " Notes: " + remarks : "");
         try {
@@ -506,6 +554,9 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     }
 
     private String storeCofDocument(MultipartFile document, String ticketId) {
+        if (document.getSize() > maxCofFileSizeBytes) {
+            throw new InvalidRequestException("CoF document exceeds maximum allowed size of " + maxCofFileSizeBytes + " bytes.");
+        }
         String orig = document.getOriginalFilename();
         if (orig == null || !orig.contains(".")) {
             throw new InvalidRequestException("Invalid document extension. Allowed types are: .pdf, .png, .jpg, .jpeg.");
@@ -691,7 +742,34 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         }
     }
 
+    private void deleteCofFileQuietly(String storedFileName) {
+        if (storedFileName == null || storedFileName.isBlank()) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(uploadDir.resolve(storedFileName));
+        } catch (IOException e) {
+            log.warn("Failed to clean up CoF document {}: {}", storedFileName, e.getMessage());
+        }
+    }
+
     private Maintenance syncFleetTrainStatus(Maintenance ticket, String targetStatus) {
+        if ("STANDBY".equalsIgnoreCase(targetStatus)) {
+            List<Maintenance> allForTrain = maintenanceRepository.findByTrainNumber(ticket.getTrainNumber());
+            boolean hasOtherUnresolved = allForTrain.stream()
+                    .filter(m -> !Objects.equals(m.getId(), ticket.getId()))
+                    .anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
+            if (hasOtherUnresolved) {
+                log.info("Keeping train {} in maintenance because another unresolved ticket exists (skipping STANDBY sync for {}).",
+                        ticket.getTrainNumber(), ticket.getId());
+                if (ticket.isFleetStatusSyncFailed() || ticket.getPendingFleetStatus() != null) {
+                    ticket.setFleetStatusSyncFailed(false);
+                    ticket.setPendingFleetStatus(null);
+                    return maintenanceRepository.save(ticket);
+                }
+                return ticket;
+            }
+        }
         boolean synced = updateFleetTrainStatus(ticket.getTrainNumber(), targetStatus);
         if (synced) {
             if (ticket.isFleetStatusSyncFailed() || ticket.getPendingFleetStatus() != null) {

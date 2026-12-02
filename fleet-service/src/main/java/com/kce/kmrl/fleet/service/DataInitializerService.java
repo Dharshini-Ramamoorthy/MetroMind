@@ -12,7 +12,6 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -65,7 +64,14 @@ public class DataInitializerService implements CommandLineRunner {
             ledgerRepository.deleteAll();
         }
 
-        int count = Math.max(1, seed.getTrainCount());
+        if (seed.getTrainCount() <= 0) {
+            throw new IllegalArgumentException("fleet.seed.train-count must be > 0");
+        }
+        if (seed.getBaseMileageKm() < 0 || seed.getMileageStepKm() < 0) {
+            throw new IllegalArgumentException("fleet.seed mileage settings must be >= 0");
+        }
+
+        int count = seed.getTrainCount();
         String standbyDepot = properties.getDepot().getStandbyDepot();
         List<TrainAsset> seeded = new ArrayList<>(count);
 
@@ -89,14 +95,6 @@ public class DataInitializerService implements CommandLineRunner {
         }
         trainRepository.saveAll(seeded);
 
-        if (ledgerRepository.count() == 0) {
-            List<AuditLedgerEntry> ledger = Arrays.asList(
-                new AuditLedgerEntry("L-905", "2026-08-05 17:40", "KMRL Set 07 (Meenachil)", "Yard Bay 3 -> Mainline Block G", "DEMO_SEED", "0x9a8f3102"),
-                new AuditLedgerEntry("L-904", "2026-08-05 16:15", "KMRL Set 23 (Kuthiran)", "Yard Bay 9 -> Workshop Bay 1", "DEMO_SEED", "0x4b1299d1")
-            );
-            ledgerRepository.saveAll(ledger);
-        }
-
-        log.info("Demo fleet initialization complete: seeded {} trainset(s) on STANDBY.", seeded.size());
+        log.info("Demo fleet initialization complete: seeded {} trainset(s) on STANDBY (no synthetic audit ledger entries created).", seeded.size());
     }
 }

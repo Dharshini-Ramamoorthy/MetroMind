@@ -339,6 +339,12 @@ class MaintenanceServiceImplTest {
                     .andRespond(withSuccess());
             Maintenance ticket = buildTicket("cof-ok", "KMRL-503", MaintenanceStatus.IN_PROGRESS);
             when(repository.findById("cof-ok")).thenReturn(Optional.of(ticket));
+            when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                    any(FindAndModifyOptions.class), Mockito.eq(Maintenance.class)))
+                    .thenAnswer(inv -> {
+                        ticket.setStatus(MaintenanceStatus.PENDING_CLOSURE);
+                        return ticket;
+                    });
             when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
 
             MaintenanceResponse res = service.submitCertificateOfFitness(

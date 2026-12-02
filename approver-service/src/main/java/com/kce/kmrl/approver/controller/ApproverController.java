@@ -25,8 +25,10 @@ public class ApproverController {
 
     @PreAuthorize("hasAnyRole('SYSTEM','SADA','OC','MDS','ADMIN')")
     @PostMapping("/tasks/submit")
-    public ResponseEntity<ApprovalTaskDTO> submitTask(@RequestBody ApprovalTask task) {
-        return ResponseEntity.ok(approverService.createApprovalTask(task));
+    public ResponseEntity<ApprovalTaskDTO> submitTask(
+            @RequestBody ApprovalTask task,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+        return ResponseEntity.ok(approverService.createApprovalTask(task, idempotencyKey));
     }
 
     @PreAuthorize("hasAnyRole('SADA','ADMIN')")
@@ -51,6 +53,17 @@ public class ApproverController {
                 : "";
 
         return ResponseEntity.ok(approverService.processDecision(taskId, decision, approverUser, approverRole));
+    }
+
+    @PreAuthorize("hasAnyRole('SADA','ADMIN')")
+    @PostMapping("/tasks/{taskId}/retry-callback")
+    public ResponseEntity<ApprovalTaskDTO> retryCallback(
+            @PathVariable String taskId,
+            Authentication authentication) {
+        String approverRole = authentication != null
+                ? authentication.getAuthorities().stream().findFirst().map(Object::toString).orElse("")
+                : "";
+        return ResponseEntity.ok(approverService.retryCallback(taskId, approverRole));
     }
 
     @PreAuthorize("hasAnyRole('SADA','ADMIN')")

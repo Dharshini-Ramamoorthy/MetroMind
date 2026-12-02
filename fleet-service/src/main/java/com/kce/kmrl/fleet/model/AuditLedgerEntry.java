@@ -13,17 +13,23 @@ public class AuditLedgerEntry {
     private String trainNumber;
     private String vector;
     private String opCode;
+    private String previousHash;
     private String hash;
 
     public AuditLedgerEntry() {
     }
 
     public AuditLedgerEntry(String id, String timestamp, String trainNumber, String vector, String opCode, String hash) {
+        this(id, timestamp, trainNumber, vector, opCode, null, hash);
+    }
+
+    public AuditLedgerEntry(String id, String timestamp, String trainNumber, String vector, String opCode, String previousHash, String hash) {
         this.id = id;
         this.timestamp = timestamp;
         this.trainNumber = trainNumber;
         this.vector = vector;
         this.opCode = opCode;
+        this.previousHash = previousHash;
         this.hash = hash;
     }
 
@@ -65,6 +71,14 @@ public class AuditLedgerEntry {
 
     public void setOpCode(String opCode) {
         this.opCode = opCode;
+    }
+
+    public String getPreviousHash() {
+        return previousHash;
+    }
+
+    public void setPreviousHash(String previousHash) {
+        this.previousHash = previousHash;
     }
 
     public String getHash() {

@@ -19,7 +19,14 @@ import com.kce.kmrl.fleet.repository.AuditLedgerRepository;
 import com.kce.kmrl.fleet.repository.TrainAssetRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -27,12 +34,16 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
@@ -63,6 +74,13 @@ public class FleetService {
     private final RestTemplate restTemplate;
     private final FleetProperties properties;
     private final String approverServiceUrl;
+    private final Object auditChainLock = new Object();
+
+    @Autowired(required = false)
+    private MongoTemplate mongoTemplate;
+
+    @Value("${internal.service-secret:}")
+    private String internalServiceSecret;
 
     public FleetService(TrainAssetRepository trainRepository,
                         AuditLedgerRepository ledgerRepository,
@@ -263,23 +281,56 @@ public class FleetService {
         int reconciled = 0;
         for (TrainAsset train : inMaintenance) {
             if (!matchesAnyIdentifier(train, maintResult.getActiveTrainIds())) {
-                train.setStatus(TrainStatus.STANDBY);
-                train.setCurrentDepot(properties.getDepot().getStandbyDepot());
-                train.setTrack(properties.getDepot().getStandbyDefaultTrack());
-                train.setAssignedTripCode(null);
-                train.setAssignedRoute(null);
-                trainRepository.save(train);
-                logAuditEntry(train.getTrainNumber(), "IN_MAINTENANCE -> STANDBY", "MAINTENANCE_RECONCILE");
-                reconciled++;
-                log.info("Reconciled train {} from IN_MAINTENANCE -> STANDBY (no active maintenance tickets).",
-                        train.getId());
+                TrainAsset updatedTrain = null;
+                if (mongoTemplate != null) {
+                    Query q = Query.query(Criteria.where("_id").is(train.getId())
+                            .and("status").is(TrainStatus.IN_MAINTENANCE));
+                    Update u = new Update()
+                            .set("status", TrainStatus.STANDBY)
+                            .set("currentDepot", properties.getDepot().getStandbyDepot())
+                            .set("track", properties.getDepot().getStandbyDefaultTrack())
+                            .set("assignedTripCode", null)
+                            .set("assignedRoute", null);
+                    updatedTrain = mongoTemplate.findAndModify(
+                            q, u, FindAndModifyOptions.options().returnNew(true), TrainAsset.class);
+                } else {
+                    train.setStatus(TrainStatus.STANDBY);
+                    train.setCurrentDepot(properties.getDepot().getStandbyDepot());
+                    train.setTrack(properties.getDepot().getStandbyDefaultTrack());
+                    train.setAssignedTripCode(null);
+                    train.setAssignedRoute(null);
+                    updatedTrain = trainRepository.save(train);
+                }
+                if (updatedTrain != null) {
+                    logAuditEntry(updatedTrain.getTrainNumber(), "IN_MAINTENANCE -> STANDBY", "MAINTENANCE_RECONCILE");
+                    reconciled++;
+                    log.info("Reconciled train {} from IN_MAINTENANCE -> STANDBY (no active maintenance tickets).",
+                            updatedTrain.getId());
+                }
             }
         }
         return reconciled;
     }
 
     public List<AuditLedgerEntry> getAuditLedger() {
-        return ledgerRepository.findAll();
+        List<AuditLedgerEntry> entries = ledgerRepository.findAll();
+        for (AuditLedgerEntry entry : entries) {
+            if (entry.getPreviousHash() != null && !verifyAuditEntryHash(entry)) {
+                log.warn("Audit ledger integrity mismatch detected for entry {} (train={}).",
+                        entry.getId(), entry.getTrainNumber());
+            }
+        }
+        return entries;
+    }
+
+    public boolean verifyAuditEntryHash(AuditLedgerEntry entry) {
+        if (entry == null || entry.getHash() == null || entry.getPreviousHash() == null) {
+            return false;
+        }
+        String expected = computeSha256Hash(
+                entry.getId(), entry.getTimestamp(), entry.getTrainNumber(),
+                entry.getVector(), entry.getOpCode(), entry.getPreviousHash());
+        return expected.equals(entry.getHash());
     }
 
     private TrainAsset resolveTrainByIdOrNumber(String identifier) {
@@ -294,6 +345,13 @@ public class FleetService {
         }
         TrainAsset train = resolveTrainByIdOrNumber(trainId);
         TrainStatus oldStatus = train.getStatus();
+
+        if (oldStatus == newStatus) {
+            return train;
+        }
+
+        validateStatusTransition(train, oldStatus, newStatus);
+
         train.setStatus(newStatus);
 
         if (newStatus == TrainStatus.STANDBY) {
@@ -317,8 +375,32 @@ public class FleetService {
 
         TrainAsset updated = trainRepository.save(train);
         String oldName = oldStatus != null ? oldStatus.name() : "UNKNOWN";
-        logAuditEntry(train.getTrainNumber(), oldName + " -> " + newStatus.name(), "AUTOMATED ENGINE");
+        logAuditEntry(updated.getTrainNumber(), oldName + " -> " + newStatus.name(), "AUTOMATED ENGINE");
         return updated;
+    }
+
+    private void validateStatusTransition(TrainAsset train, TrainStatus oldStatus, TrainStatus newStatus) {
+        if (oldStatus == TrainStatus.IN_MAINTENANCE && newStatus == TrainStatus.IN_SERVICE) {
+            throw new InvalidRequestException(
+                    "Cannot transition train " + train.getId() + " directly from IN_MAINTENANCE to IN_SERVICE; return to STANDBY first.");
+        }
+        if (oldStatus == TrainStatus.IN_MAINTENANCE && newStatus == TrainStatus.STANDBY) {
+            MaintenanceCheckResult maintResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
+            if (maintResult.isAvailable() && matchesAnyIdentifier(train, maintResult.getActiveTrainIds())) {
+                throw new InvalidRequestException(
+                        "Cannot release train " + train.getId() + " to STANDBY while an active maintenance ticket exists.");
+            }
+        }
+        if (oldStatus == TrainStatus.IN_SERVICE && newStatus == TrainStatus.STANDBY) {
+            ScheduleServiceClient.ScheduleCheckResult schedResult = scheduleServiceClient.findInProgressTrainIdsResult();
+            if (schedResult != null && schedResult.isAvailable() && schedResult.getTrainIds() != null) {
+                String idNorm = normalizeId(train.getId());
+                if (schedResult.getTrainIds().contains(idNorm)) {
+                    throw new InvalidRequestException(
+                            "Cannot move train " + train.getId() + " to STANDBY while Schedule Service reports an active or delayed trip.");
+                }
+            }
+        }
     }
 
     public TrainAsset assignTrainDuty(String trainId, String tripCode, String routeName) {
@@ -385,6 +467,12 @@ public class FleetService {
         String trimmed = raw.trim();
         try {
             LocalDateTime ldt = LocalDateTime.parse(trimmed);
+            return new ParsedTimePoint(ldt, ldt.getHour() * 60 + ldt.getMinute());
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            ZonedDateTime zdt = ZonedDateTime.parse(trimmed);
+            LocalDateTime ldt = zdt.withZoneSameInstant(KOLKATA).toLocalDateTime();
             return new ParsedTimePoint(ldt, ldt.getHour() * 60 + ldt.getMinute());
         } catch (DateTimeParseException ignored) {
         }
@@ -458,7 +546,15 @@ public class FleetService {
 
     @SuppressWarnings("unchecked")
     public Map<String, Object> requestOverride(String trainId, FleetOverrideRequest request) {
-        TrainAsset train = getTrainById(trainId);
+        if (request == null || request.getTargetStatus() == null) {
+            throw new InvalidRequestException("Target status is required for a fleet override request.");
+        }
+        TrainAsset train = resolveTrainByIdOrNumber(trainId);
+        TrainStatus originalStatus = train.getStatus();
+        TrainStatus targetStatus = request.getTargetStatus();
+        if (originalStatus == targetStatus) {
+            throw new InvalidRequestException("Train " + train.getId() + " is already in status " + targetStatus + ".");
+        }
 
         String baseUrl = approverServiceUrl != null ? approverServiceUrl.trim() : "http://approver-service:8088";
         if (baseUrl.endsWith("/")) {
@@ -470,34 +566,92 @@ public class FleetService {
         headers.set("X-User-Id", "fleet-service");
         headers.set("X-User-Role", "SYSTEM");
         headers.set("Content-Type", "application/json");
+        headers.set("Idempotency-Key", "FLEET_OVERRIDE:" + train.getId() + ":" + UUID.randomUUID());
+        if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
+            headers.set("X-Gateway-Secret", internalServiceSecret);
+        }
+
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("originalStatus", originalStatus != null ? originalStatus.name() : "UNKNOWN");
+        metadata.put("targetStatus", targetStatus.name());
 
         Map<String, Object> payload = new HashMap<>();
         payload.put("targetEntityId", train.getId());
         payload.put("requestType", "FLEET_OVERRIDE");
-        payload.put("title", "Fleet Override Request for Train " + (train.getTrainNumber() != null ? train.getTrainNumber() : train.getId()));
+        payload.put("title", "Fleet Override Request (" + originalStatus + " -> " + targetStatus + ") for Train "
+                + (train.getTrainNumber() != null ? train.getTrainNumber() : train.getId()));
         payload.put("description", request.getReason());
         payload.put("priority", "HIGH");
         payload.put("requestedBy", "fleet-service");
         payload.put("assignedApproverRole", "SADA");
+        payload.put("metadata", metadata);
 
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, headers);
 
         try {
             @SuppressWarnings("rawtypes")
             ResponseEntity<Map> response = restTemplate.postForEntity(url, entity, Map.class);
-            log.info("Successfully submitted FLEET_OVERRIDE approval task for train {} to approver-service", trainId);
-            logAuditEntry(train.getTrainNumber() != null ? train.getTrainNumber() : trainId, "OVERRIDE_REQUESTED", "APPROVER_TASK");
-            return response.getBody() != null ? (Map<String, Object>) response.getBody() : Map.of("status", "SUBMITTED", "trainId", trainId);
+            log.info("Submitted FLEET_OVERRIDE task ({} -> {}) for train {} to approver-service",
+                    originalStatus, targetStatus, train.getId());
+            logAuditEntry(train.getTrainNumber() != null ? train.getTrainNumber() : train.getId(),
+                    originalStatus + " -> " + targetStatus + " (OVERRIDE_REQUESTED)", "APPROVER_TASK");
+            return response.getBody() != null ? (Map<String, Object>) response.getBody()
+                    : Map.of("status", "SUBMITTED", "trainId", train.getId(), "targetStatus", targetStatus.name());
         } catch (Exception e) {
             log.error("Failed to submit FLEET_OVERRIDE task for train {} to {}: {}", trainId, url, e.getMessage());
-            throw new RuntimeException("Failed to submit fleet override request to approver-service: " + e.getMessage(), e);
+            throw new DependentServiceUnavailableException(
+                    "Failed to submit fleet override request to approver-service: " + e.getMessage());
         }
     }
 
     private void logAuditEntry(String trainNumber, String vector, String opCode) {
-        String id = "L-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 4);
-        String timestamp = LocalDateTime.now(KOLKATA).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
-        String hash = "0x" + UUID.randomUUID().toString().substring(0, 8);
-        ledgerRepository.save(new AuditLedgerEntry(id, timestamp, trainNumber, vector, opCode, hash));
+        synchronized (auditChainLock) {
+            String id = "L-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 4);
+            String timestamp = LocalDateTime.now(KOLKATA).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+            String previousHash = resolvePreviousHash();
+            String hash = computeSha256Hash(id, timestamp, trainNumber, vector, opCode, previousHash);
+            ledgerRepository.save(new AuditLedgerEntry(id, timestamp, trainNumber, vector, opCode, previousHash, hash));
+        }
+    }
+
+    private String resolvePreviousHash() {
+        if (mongoTemplate != null) {
+            Query q = new Query().with(Sort.by(Sort.Direction.DESC, "_id")).limit(1);
+            AuditLedgerEntry latest = mongoTemplate.findOne(q, AuditLedgerEntry.class);
+            if (latest != null && latest.getHash() != null) {
+                return latest.getHash();
+            }
+        } else {
+            List<AuditLedgerEntry> all = ledgerRepository.findAll();
+            if (!all.isEmpty()) {
+                AuditLedgerEntry last = all.get(all.size() - 1);
+                if (last.getHash() != null) {
+                    return last.getHash();
+                }
+            }
+        }
+        return "GENESIS";
+    }
+
+    private String computeSha256Hash(String id, String timestamp, String trainNumber,
+                                     String vector, String opCode, String previousHash) {
+        String canonical = String.join("|",
+                id != null ? id : "",
+                timestamp != null ? timestamp : "",
+                trainNumber != null ? trainNumber : "",
+                vector != null ? vector : "",
+                opCode != null ? opCode : "",
+                previousHash != null ? previousHash : "");
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] encoded = digest.digest(canonical.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(encoded.length * 2);
+            for (byte b : encoded) {
+                hex.append(String.format("%02x", b));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", e);
+        }
     }
 }

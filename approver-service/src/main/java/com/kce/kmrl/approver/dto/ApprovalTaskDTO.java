@@ -3,6 +3,7 @@ package com.kce.kmrl.approver.dto;
 import java.time.LocalDateTime;
 
 import com.kce.kmrl.approver.entity.ApprovalStatus;
+import com.kce.kmrl.approver.entity.CallbackStatus;
 import com.kce.kmrl.approver.entity.RequestType;
 
 public class ApprovalTaskDTO {
@@ -13,6 +14,8 @@ public class ApprovalTaskDTO {
     private String description;
     private String priority;
     private ApprovalStatus status;
+    private CallbackStatus callbackStatus;
+    private String callbackError;
     private String requestedBy;
     private LocalDateTime createdAt;
 
@@ -36,6 +39,12 @@ public class ApprovalTaskDTO {
 
     public ApprovalStatus getStatus() { return status; }
     public void setStatus(ApprovalStatus status) { this.status = status; }
+
+    public CallbackStatus getCallbackStatus() { return callbackStatus; }
+    public void setCallbackStatus(CallbackStatus callbackStatus) { this.callbackStatus = callbackStatus; }
+
+    public String getCallbackError() { return callbackError; }
+    public void setCallbackError(String callbackError) { this.callbackError = callbackError; }
 
     public String getRequestedBy() { return requestedBy; }
     public void setRequestedBy(String requestedBy) { this.requestedBy = requestedBy; }

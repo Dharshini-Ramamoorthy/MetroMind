@@ -73,6 +73,7 @@ public class NightYardEnforcer {
 
         Set<String> protectedTrainIds = scheduleResult.getTrainIds();
         int flipped = 0;
+        int failed = 0;
         for (TrainAsset train : stillInService) {
             String trainId = train.getId() != null ? train.getId().trim().toUpperCase() : null;
             if (trainId != null && protectedTrainIds.contains(trainId)) {
@@ -80,14 +81,21 @@ public class NightYardEnforcer {
                         "reports an in-progress trip (ACTIVE/DELAYED).", train.getId());
                 continue;
             }
-            fleetService.updateTrainStatus(train.getId(), TrainStatus.STANDBY);
-            flipped++;
+            try {
+                fleetService.updateTrainStatus(train.getId(), TrainStatus.STANDBY);
+                flipped++;
+            } catch (Exception e) {
+                failed++;
+                log.warn("Night Maintenance Window: failed to move train {} to STANDBY: {}",
+                        train.getId(), e.getMessage());
+            }
         }
 
-        if (flipped > 0) {
+        if (flipped > 0 || failed > 0) {
             log.info("Night Maintenance Window active — returned {} in-service train(s) to {} " +
-                    "({} left running to finish an in-progress trip).",
-                    flipped, properties.getDepot().getStandbyDepot(), stillInService.size() - flipped);
+                    "({} failed, {} left running to finish an in-progress trip).",
+                    flipped, properties.getDepot().getStandbyDepot(), failed,
+                    stillInService.size() - flipped - failed);
         }
     }
 }

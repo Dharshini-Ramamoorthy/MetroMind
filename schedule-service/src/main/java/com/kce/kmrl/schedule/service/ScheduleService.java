@@ -67,9 +67,13 @@ public class ScheduleService {
     @org.springframework.beans.factory.annotation.Autowired
     private ScheduleGenerationLockService generationLockService;
 
+    private static final class DateLockEntry {
+        final java.util.concurrent.locks.ReentrantLock lock = new java.util.concurrent.locks.ReentrantLock();
+        int waiters = 0;
+    }
+
     private final java.util.concurrent.locks.ReentrantLock scheduleLock = new java.util.concurrent.locks.ReentrantLock();
-    private final java.util.concurrent.ConcurrentMap<String, java.util.concurrent.locks.ReentrantLock> dateGenerationLocks =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, DateLockEntry> dateGenerationLocks = new HashMap<>();
 
     public static final String ROUTE_A = "Aluva to Thrippunithura";
     public static final String ROUTE_B = "Thrippunithura to Aluva";
@@ -135,32 +139,58 @@ public class ScheduleService {
             throw new IllegalStateException("ScheduleGenerationLockService is required for schedule generation.");
         }
 
-        // 1. In-memory per-date ReentrantLock serializes concurrent threads within a single instance.
-        // 2. MongoDB-backed distributed lock protects across multiple service instances.
-        java.util.concurrent.locks.ReentrantLock dateLock =
-                dateGenerationLocks.computeIfAbsent(serviceDate, k -> new java.util.concurrent.locks.ReentrantLock());
-        dateLock.lock();
+        DateLockEntry dateLockEntry;
+        synchronized (dateGenerationLocks) {
+            dateLockEntry = dateGenerationLocks.computeIfAbsent(serviceDate, k -> new DateLockEntry());
+            dateLockEntry.waiters++;
+        }
+        dateLockEntry.lock.lock();
         String holderId = java.util.UUID.randomUUID().toString();
         boolean distributedAcquired = false;
+        java.util.concurrent.atomic.AtomicBoolean lockLost = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.ScheduledExecutorService renewalExecutor = null;
         try {
             distributedAcquired = generationLockService.tryLock(serviceDate, holderId);
             if (!distributedAcquired) {
                 throw new IllegalStateException(
                         "Schedule generation for " + serviceDate + " is already in progress on another instance.");
             }
+            long renewIntervalSeconds = Math.max(10L, generationLockService.getLockTtlSeconds() / 3L);
+            renewalExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "schedule-lock-renew-" + serviceDate);
+                thread.setDaemon(true);
+                return thread;
+            });
+            renewalExecutor.scheduleAtFixedRate(() -> {
+                if (!generationLockService.renewLock(serviceDate, holderId)) {
+                    lockLost.set(true);
+                    log.error("Lost distributed schedule generation lock for {} (holder={}).", serviceDate, holderId);
+                }
+            }, renewIntervalSeconds, renewIntervalSeconds, java.util.concurrent.TimeUnit.SECONDS);
+
             trainAssignmentService.clearCache();
-            return generateFullDayScheduleLocked(serviceDate, date, triggeredBy, totalStart);
+            return generateFullDayScheduleLocked(serviceDate, date, triggeredBy, totalStart, lockLost);
         } finally {
+            if (renewalExecutor != null) {
+                renewalExecutor.shutdownNow();
+            }
             trainAssignmentService.clearCache();
-            if (distributedAcquired) {
+            if (distributedAcquired && !lockLost.get()) {
                 generationLockService.unlock(serviceDate, holderId);
             }
-            dateLock.unlock();
+            dateLockEntry.lock.unlock();
+            synchronized (dateGenerationLocks) {
+                dateLockEntry.waiters--;
+                if (dateLockEntry.waiters == 0) {
+                    dateGenerationLocks.remove(serviceDate, dateLockEntry);
+                }
+            }
         }
     }
 
     private List<ScheduleTrip> generateFullDayScheduleLocked(String serviceDate, LocalDate date,
-                                                             String triggeredBy, long totalStart) {
+                                                             String triggeredBy, long totalStart,
+                                                             java.util.concurrent.atomic.AtomicBoolean lockLost) {
         boolean isToday = date.equals(TimeUtil.todayDate());
         int nowM = isToday ? TimeUtil.nowMinutes() : TimeUtil.SERVICE_START_MIN;
 
@@ -486,11 +516,11 @@ public class ScheduleService {
 
                 if (bestTrain == null) {
 
-                    int[] offsets = {-30, 30, -60, 60, -90, 90, -120, 120};
-                    for (int offsetSeconds : offsets) {
-                        int tempStart = (int) Math.round(startM + offsetSeconds / 60.0);
-                        int tempEnd   = (int) Math.round(endM   + offsetSeconds / 60.0);
-                        if (tempStart < DAY_START || tempEnd > 24 * 60) continue;
+                    int[] minuteOffsets = {-1, 1, -2, 2};
+                    for (int offsetMinutes : minuteOffsets) {
+                        int tempStart = startM + offsetMinutes;
+                        int tempEnd   = endM   + offsetMinutes;
+                        if (tempStart < DAY_START || tempEnd > 24 * 60 || tempStart == startM) continue;
 
                         ScheduleTrip tempTrip = new ScheduleTrip();
                         tempTrip.setId(tripId); tempTrip.setTripCode(tripCode);
@@ -508,7 +538,7 @@ public class ScheduleService {
                                 trip.setStartMinutes(tempStart); trip.setEndMinutes(tempEnd);
                                 trip.setStartTime(tempTrip.getStartTime()); trip.setEndTime(tempTrip.getEndTime());
                                 bestTrain = shifted; assignmentReason = shiftReason;
-                                log.info("Shifted trip {} by {}s to resolve conflict. New start: {}", tripCode, offsetSeconds, trip.getStartTime());
+                                log.info("Shifted trip {} by {} min to resolve conflict. New start: {}", tripCode, offsetMinutes, trip.getStartTime());
                                 break;
                             }
                         }
@@ -576,6 +606,11 @@ public class ScheduleService {
                     .collect(Collectors.toList());
 
             validateGeneratedSchedule(newTrips, preservedTrips, serviceDate);
+
+            if (lockLost.get()) {
+                throw new IllegalStateException(
+                        "Lost distributed schedule generation lock for " + serviceDate + "; aborting before persisting.");
+            }
 
             // Draft-and-activate: stage new trips as DRAFT first, activate them, and only
             // retire obsolete trips after activation succeeds so existing schedules are never lost.
@@ -1143,10 +1178,13 @@ public class ScheduleService {
                         int duration = Math.max(45, t2.getEndMinutes() - t2.getStartMinutes());
                         int adjustedStart = minAllowedStart;
                         int adjustedEnd = adjustedStart + duration;
-                        if (adjustedEnd > TimeUtil.SERVICE_END_MIN) {
+                        if (adjustedStart < TimeUtil.SERVICE_START_MIN || adjustedEnd > TimeUtil.SERVICE_END_MIN) {
+                            t2.setAssignedTrainId(null);
+                            t2.setAssignedTrainName("Train Not Assigned");
                             t2.setAssignmentStatus("NOT_POSSIBLE");
                             t2.setChangeReason("Cannot resolve timing overlap with " + t1.getTripCode()
-                                    + ": trip cannot be shifted within service hours (exceeds " + TimeUtil.SERVICE_END_MIN + " min).");
+                                    + ": trip cannot be shifted within service hours (" + TimeUtil.SERVICE_START_MIN
+                                    + "-" + TimeUtil.SERVICE_END_MIN + " min).");
                             continue;
                         }
 
@@ -1173,6 +1211,8 @@ public class ScheduleService {
                             t2.setEndMinutes(prevEnd);
                             t2.setStartTime(prevStartStr);
                             t2.setEndTime(prevEndStr);
+                            t2.setAssignedTrainId(null);
+                            t2.setAssignedTrainName("Train Not Assigned");
                             t2.setAssignmentStatus("NOT_POSSIBLE");
                             t2.setChangeReason("Cannot safely resolve overlap with " + t1.getTripCode() + ": " + validationReason);
                             log.warn("resolveScheduleCollisions: rejected shift for trip {} ({})", t2.getTripCode(), validationReason);

@@ -90,18 +90,21 @@ public class ResilientMaintenanceClient {
     @Retry(name = "maintenanceService")
     @CircuitBreaker(name = "maintenanceService", fallbackMethod = "fallbackFetchActiveMaintenanceTrains")
     public MaintenanceCheckResult fetchActiveMaintenanceTrains(String targetServiceDate) {
+        LocalDate targetDate;
+        if (targetServiceDate == null || targetServiceDate.isBlank()) {
+            targetDate = TimeUtil.todayDate();
+        } else {
+            try {
+                targetDate = LocalDate.parse(targetServiceDate.trim());
+            } catch (Exception e) {
+                throw new IllegalArgumentException(
+                        "Invalid targetServiceDate '" + targetServiceDate + "'; expected yyyy-MM-dd.", e);
+            }
+        }
+
         List<MaintenanceTicketDto> tickets = maintenanceClient.getAllTickets();
         if (tickets == null) {
             throw new DependentServiceUnavailableException("Maintenance service returned a null ticket list.");
-        }
-
-        LocalDate targetDate;
-        try {
-            targetDate = (targetServiceDate != null && !targetServiceDate.isBlank())
-                    ? LocalDate.parse(targetServiceDate.trim())
-                    : TimeUtil.todayDate();
-        } catch (Exception e) {
-            targetDate = TimeUtil.todayDate();
         }
 
         Set<String> result = new HashSet<>();
@@ -138,21 +141,12 @@ public class ResilientMaintenanceClient {
 
     @SuppressWarnings("unused")
     private MaintenanceCheckResult fallbackFetchActiveMaintenanceTrains(String targetServiceDate, Throwable ex) {
+        if (ex instanceof IllegalArgumentException iae) {
+            throw iae;
+        }
         log.warn("maintenance-service unreachable while resolving active maintenance tickets for {} ({}): {}",
                 targetServiceDate, ex.getClass().getSimpleName(), ex.getMessage());
         return MaintenanceCheckResult.unavailable();
-    }
-
-    @Retry(name = "maintenanceService")
-    @CircuitBreaker(name = "maintenanceService", fallbackMethod = "fallbackMarkTrainPulled")
-    public void markTrainPulled(String trainNumber) {
-        maintenanceClient.markTrainPulled(trainNumber);
-    }
-
-    @SuppressWarnings("unused")
-    private void fallbackMarkTrainPulled(String trainNumber, Throwable ex) {
-        log.warn("maintenance-service unreachable while marking train {} pulled: {}",
-                trainNumber, ex.getMessage());
     }
 
     public static final class MaintenanceCheckResult {

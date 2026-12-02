@@ -106,7 +106,7 @@ class ScheduleReliabilityIntegrationTest {
         RestClient.Builder restClientBuilder = RestClient.builder();
         approverServer = MockRestServiceServer.bindTo(restClientBuilder).build();
 
-        ServiceDayProfileResolver dayProfileResolver = new ServiceDayProfileResolver("", "", 1.0, 1.0, 1.0, 1.0, 1.0);
+        ServiceDayProfileResolver dayProfileResolver = new ServiceDayProfileResolver("", "");
         DynamicScheduleEngine dynamicScheduleEngine = mock(DynamicScheduleEngine.class);
 
         scheduleService = new ScheduleService(

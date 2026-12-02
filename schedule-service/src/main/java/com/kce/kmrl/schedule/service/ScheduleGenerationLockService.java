@@ -61,6 +61,10 @@ public class ScheduleGenerationLockService {
         }
     }
 
+    public int getLockTtlSeconds() {
+        return lockTtlSeconds;
+    }
+
     public boolean tryLock(String serviceDate, String holderId) {
         Instant now = Instant.now();
         try {

@@ -208,7 +208,7 @@ class ScheduleBugFixesTest {
 
         ScheduleService scheduleService = new ScheduleService(
                 repo, mock(DynamicScheduleEngine.class), fleet, maint, forecast,
-                new ServiceDayProfileResolver("", "", 1.0, 1.0, 1.0, 1.0, 1.0),
+                new ServiceDayProfileResolver("", ""),
                 RestClient.builder());
         ReflectionTestUtils.setField(scheduleService, "safetyValidator", validator);
         ReflectionTestUtils.setField(scheduleService, "trainAssignmentService", assignService);
@@ -271,7 +271,7 @@ class ScheduleBugFixesTest {
 
         ScheduleService scheduleService = new ScheduleService(
                 repo, mock(DynamicScheduleEngine.class), fleet, maint, forecast,
-                new ServiceDayProfileResolver("", "", 1.0, 1.0, 1.0, 1.0, 1.0),
+                new ServiceDayProfileResolver("", ""),
                 RestClient.builder());
         ReflectionTestUtils.setField(scheduleService, "safetyValidator", validator);
         ReflectionTestUtils.setField(scheduleService, "trainAssignmentService", assignService);

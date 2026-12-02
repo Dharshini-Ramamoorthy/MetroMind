@@ -47,12 +47,9 @@ public class FleetProperties {
     }
 
     public static class NightYard {
-        private long checkIntervalMs = 180000L;
         private int windowStartHour = 23;
         private int windowEndHour = 5;
 
-        public long getCheckIntervalMs() { return checkIntervalMs; }
-        public void setCheckIntervalMs(long checkIntervalMs) { this.checkIntervalMs = checkIntervalMs; }
         public int getWindowStartHour() { return windowStartHour; }
         public void setWindowStartHour(int windowStartHour) { this.windowStartHour = windowStartHour; }
         public int getWindowEndHour() { return windowEndHour; }

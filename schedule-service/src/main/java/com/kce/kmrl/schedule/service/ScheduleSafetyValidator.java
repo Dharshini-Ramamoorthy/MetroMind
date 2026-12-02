@@ -32,8 +32,25 @@ public class ScheduleSafetyValidator {
     @Value("${schedule.min-reposition-minutes:45}")
     private int minRepositionMinutes;
 
+    @Value("${schedule.aluva-platform-capacity:2}")
+    private int aluvaPlatformCapacity = 2;
+
+    @Value("${schedule.thrippunithura-platform-capacity:3}")
+    private int thrippunithuraPlatformCapacity = 3;
+
     public boolean validateTrackOccupancy(ScheduleTrip newTrip, List<ScheduleTrip> dayTrips, StringBuilder reason) {
-        if (newTrip == null || newTrip.getRouteName() == null) return true;
+        if (newTrip == null || !hasText(newTrip.getRouteName())) {
+            if (reason != null) {
+                reason.append("Invalid trip: trip or route name is missing.");
+            }
+            return false;
+        }
+        if (!isSupportedRoute(newTrip.getRouteName())) {
+            if (reason != null) {
+                reason.append("Unsupported route name: ").append(newTrip.getRouteName());
+            }
+            return false;
+        }
         int minSeparationMin = Math.max(2, minSectionSeparationSeconds / 60);
 
         for (ScheduleTrip existing : dayTrips) {
@@ -100,7 +117,7 @@ public class ScheduleSafetyValidator {
         if (hasText(a.getTrackId()) && hasText(b.getTrackId())) {
             return a.getTrackId().trim().equalsIgnoreCase(b.getTrackId().trim());
         }
-        return normalizeRoute(a.getRouteName()).equals(normalizeRoute(b.getRouteName()));
+        return corridorKey(a.getRouteName()).equals(corridorKey(b.getRouteName()));
     }
 
     public boolean validatePlatformOccupancy(ScheduleTrip newTrip, List<ScheduleTrip> dayTrips, StringBuilder reason) {
@@ -109,13 +126,26 @@ public class ScheduleSafetyValidator {
 
     public boolean validatePlatformOccupancy(ScheduleTrip newTrip, List<ScheduleTrip> dayTrips,
                                              Map<String, List<ScheduleTrip>> tripsByTrain, StringBuilder reason) {
+        if (newTrip == null || !hasText(newTrip.getRouteName()) || !isSupportedRoute(newTrip.getRouteName())) {
+            if (reason != null) {
+                reason.append("Invalid trip or unsupported route name for platform validation.");
+            }
+            return false;
+        }
         Map<String, List<ScheduleTrip>> byTrain;
         if (tripsByTrain != null) {
             byTrain = new HashMap<>(tripsByTrain.size() + 1);
             for (Map.Entry<String, List<ScheduleTrip>> entry : tripsByTrain.entrySet()) {
-                byTrain.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+                List<ScheduleTrip> activeOnly = entry.getValue() == null ? new ArrayList<>() : entry.getValue().stream()
+                        .filter(t -> !Objects.equals(t.getId(), newTrip.getId()))
+                        .filter(t -> t.getStatus() != TripStatus.CANCELLED && t.getStatus() != TripStatus.MISSED)
+                        .collect(Collectors.toCollection(ArrayList::new));
+                if (!activeOnly.isEmpty()) {
+                    byTrain.put(entry.getKey(), activeOnly);
+                }
             }
-            if (newTrip.getAssignedTrainId() != null && !newTrip.getAssignedTrainId().equals("Train Not Assigned")) {
+            if (newTrip.getStatus() != TripStatus.CANCELLED && newTrip.getStatus() != TripStatus.MISSED
+                    && newTrip.getAssignedTrainId() != null && !newTrip.getAssignedTrainId().equals("Train Not Assigned")) {
                 byTrain.computeIfAbsent(newTrip.getAssignedTrainId(), k -> new ArrayList<>()).add(newTrip);
             }
         } else {
@@ -150,17 +180,19 @@ public class ScheduleSafetyValidator {
                 }
             }
 
-            if (aluvaCount > 2) {
+            if (aluvaCount > aluvaPlatformCapacity) {
                 if (reason != null) {
-                    reason.append("Platform count at Aluva exceeds capacity limit (2) at minute ").append(m)
+                    reason.append("Platform count at Aluva exceeds capacity limit (")
+                          .append(aluvaPlatformCapacity).append(") at minute ").append(m)
                           .append(" (").append(formatMinutesToTime(m)).append(").");
                 }
                 return false;
             }
 
-            if (thrippuniCount > 3) {
+            if (thrippuniCount > thrippunithuraPlatformCapacity) {
                 if (reason != null) {
-                    reason.append("Platform count at Thrippunithura exceeds capacity limit (3) at minute ").append(m)
+                    reason.append("Platform count at Thrippunithura exceeds capacity limit (")
+                          .append(thrippunithuraPlatformCapacity).append(") at minute ").append(m)
                           .append(" (").append(formatMinutesToTime(m)).append(").");
                 }
                 return false;
@@ -220,17 +252,43 @@ public class ScheduleSafetyValidator {
     }
 
     private String getStartStation(ScheduleTrip trip) {
-        if (trip == null || trip.getRouteName() == null) {
+        if (trip == null || !hasText(trip.getRouteName())) {
+            throw new IllegalArgumentException("Route name is required to determine start station.");
+        }
+        String norm = normalizeRoute(trip.getRouteName());
+        if ("ALUVATOTHRIPPUNITHURA".equals(norm)) {
             return "Aluva";
         }
-        return trip.getRouteName().contains("Aluva to Thrippunithura") ? "Aluva" : "Thrippunithura";
+        if ("THRIPPUNITHURATOALUVA".equals(norm)) {
+            return "Thrippunithura";
+        }
+        throw new IllegalArgumentException("Unsupported route name: " + trip.getRouteName());
     }
 
     private String getEndStation(ScheduleTrip trip) {
-        if (trip == null || trip.getRouteName() == null) {
+        if (trip == null || !hasText(trip.getRouteName())) {
+            throw new IllegalArgumentException("Route name is required to determine end station.");
+        }
+        String norm = normalizeRoute(trip.getRouteName());
+        if ("ALUVATOTHRIPPUNITHURA".equals(norm)) {
             return "Thrippunithura";
         }
-        return trip.getRouteName().contains("Aluva to Thrippunithura") ? "Thrippunithura" : "Aluva";
+        if ("THRIPPUNITHURATOALUVA".equals(norm)) {
+            return "Aluva";
+        }
+        throw new IllegalArgumentException("Unsupported route name: " + trip.getRouteName());
+    }
+
+    private static boolean isSupportedRoute(String routeName) {
+        String norm = normalizeRoute(routeName);
+        return "ALUVATOTHRIPPUNITHURA".equals(norm) || "THRIPPUNITHURATOALUVA".equals(norm);
+    }
+
+    private static String corridorKey(String routeName) {
+        if (isSupportedRoute(routeName)) {
+            return "KMRL_LINE1_ALUVA_THRIPPUNITHURA";
+        }
+        return normalizeRoute(routeName);
     }
 
     public boolean validateHeadways(ScheduleTrip newTrip, List<ScheduleTrip> dayTrips, StringBuilder reason) {
