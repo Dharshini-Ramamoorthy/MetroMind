@@ -68,8 +68,29 @@ class ChronologicalSplitTests(unittest.TestCase):
         X_train, X_test, y_train, y_test, cutoff = chronological_split(X, y, ts, test_fraction=0.2)
         self.assertGreater(len(X_train), 0)
         self.assertGreater(len(X_test), 0)
-        self.assertLessEqual(ts.iloc[X_train.index].max(), ts.iloc[X_test.index].min())
+        self.assertLessEqual(ts[X_train.index].max(), ts[X_test.index].min())
         self.assertIn("2024-01-04", cutoff)
+
+    @unittest.skipUnless(_can_import("pandas") and _can_import("xgboost"), "pandas/xgboost not installed locally")
+    def test_chronological_split_handles_pandas_series_timestamps(self):
+        import pandas as pd
+        from train_forecast_model import chronological_split
+
+        ts_series = pd.Series(pd.to_datetime([
+            "2024-01-01T08:00:00",
+            "2024-01-02T08:00:00",
+            "2024-01-03T08:00:00",
+            "2024-01-04T08:00:00",
+            "2024-01-05T08:00:00",
+        ]))
+        X = pd.DataFrame({"hour": [8, 8, 8, 8, 8]})
+        y = pd.Series([100, 110, 120, 130, 140])
+
+        X_train, X_test, y_train, y_test, cutoff = chronological_split(X, y, ts_series, test_fraction=0.2)
+        self.assertGreater(len(X_train), 0)
+        self.assertGreater(len(X_test), 0)
+        self.assertLess(ts_series.iloc[X_train.index].max(), ts_series.iloc[X_test.index].min())
+        self.assertIn("2024-01-05", cutoff)
 
 
 if __name__ == "__main__":

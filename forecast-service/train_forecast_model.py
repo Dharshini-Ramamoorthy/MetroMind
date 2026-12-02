@@ -54,7 +54,7 @@ def chronological_split(X, y, timestamps=None, test_fraction: float = 0.2):
     """Split time-series data chronologically so future timestamps are never leaked into training."""
     split_idx = int(len(X) * (1.0 - test_fraction))
     if timestamps is not None and len(timestamps) == len(X):
-        cutoff_ts = timestamps.iloc[split_idx]
+        cutoff_ts = timestamps.iloc[split_idx] if hasattr(timestamps, "iloc") else timestamps[split_idx]
         train_mask = timestamps < cutoff_ts
         test_mask = ~train_mask
         if train_mask.any() and test_mask.any():

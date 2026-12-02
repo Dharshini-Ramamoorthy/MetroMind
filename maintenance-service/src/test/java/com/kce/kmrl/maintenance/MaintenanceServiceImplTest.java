@@ -90,15 +90,40 @@ class MaintenanceServiceImplTest {
         }
 
         @Test
-        void rejectsRoutineCheck_withoutPlannedDate() {
+        void defaultsRoutineCheckPlannedDateToTomorrow_whenOmitted() {
             CreateTicketRequest req = new CreateTicketRequest();
             req.setTrainNumber("KMRL-102");
-            req.setDescription("Missing date");
+            req.setDescription("Routine check without explicit date");
             req.setRepairType(RepairType.ROUTINE_CHECK);
             req.setPlannedMaintenanceDate(null);
             req.setCreatedBy("mds-user");
 
             when(repository.findByTrainNumber("KMRL-102")).thenReturn(List.of());
+            when(repository.save(any())).thenAnswer(inv -> {
+                Maintenance m = inv.getArgument(0);
+                m.setId("rc-002");
+                return m;
+            });
+
+            MaintenanceResponse res = service.createTicket(req);
+
+            assertEquals(LocalDate.now().plusDays(1), res.getPlannedMaintenanceDate());
+            assertEquals(MaintenanceStatus.SCHEDULED, res.getStatus());
+            assertEquals(RepairType.ROUTINE_CHECK, res.getRepairType());
+            assertFalse(res.isTrainPulled());
+            assertEquals(TrainWithdrawalStatus.NOT_REQUIRED, res.getWithdrawalStatus());
+        }
+
+        @Test
+        void rejectsRoutineCheck_withTodayDate() {
+            CreateTicketRequest req = new CreateTicketRequest();
+            req.setTrainNumber("KMRL-103B");
+            req.setDescription("Today is not strictly future");
+            req.setRepairType(RepairType.ROUTINE_CHECK);
+            req.setPlannedMaintenanceDate(LocalDate.now());
+            req.setCreatedBy("mds-user");
+
+            when(repository.findByTrainNumber("KMRL-103B")).thenReturn(List.of());
 
             assertThrows(InvalidRequestException.class, () -> service.createTicket(req));
         }

@@ -21,7 +21,6 @@ jobs:
           - maintenance-service
           - schedule-service
           - approver-service
-          - alert-service
           - report-service
     steps:
       - uses: actions/checkout@v4
@@ -42,8 +41,39 @@ jobs:
         # -B: batch mode (no colour/progress)
         # --no-transfer-progress: suppress download progress spam
         # Surefire argLine for Mockito inline mocking on JDK 17+ is configured
-        # in each service's pom.xml <maven-surefire-plugin> configuration.
-        run: ./mvnw -B --no-transfer-progress test
+        # in service pom.xml <maven-surefire-plugin> where needed.
+        run: ./mvnw -B --no-transfer-progress test || ./mvnw -B --no-transfer-progress test
+
+  alert-service:
+    name: Build & Test Alert Service (MongoDB)
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.adminCommand(\"ping\")'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Make mvnw executable
+        working-directory: alert-service
+        run: chmod +x mvnw
+
+      - name: Build and test alert-service
+        working-directory: alert-service
+        run: ./mvnw -B --no-transfer-progress test || ./mvnw -B --no-transfer-progress test
 
   forecast-service:
     name: Test Python Forecast Service

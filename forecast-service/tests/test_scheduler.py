@@ -38,11 +38,14 @@ def _ensure_stub_modules():
                 def __init__(self, timezone=None):
                     self.timezone = timezone
                     self.running = False
-                    self.jobs = {}
+                    self._jobs = {}
                     FakeBackgroundScheduler.instances.append(self)
 
                 def add_job(self, func, trigger=None, id=None, **kwargs):
-                    self.jobs[id] = {"func": func, "trigger": trigger, "kwargs": kwargs}
+                    self._jobs[id] = {"func": func, "trigger": trigger, "kwargs": kwargs}
+
+                def get_jobs(self):
+                    return list(self._jobs.values())
 
                 def start(self):
                     self.running = True
@@ -134,11 +137,11 @@ class SelfSchedulerTests(unittest.TestCase):
         self_scheduler.stop()
         self_scheduler.start()
         scheduler_before = self_scheduler._scheduler
-        job_count_before = len(scheduler_before.jobs)
+        job_count_before = len(scheduler_before.get_jobs())
 
         self_scheduler.start()  # second call — must be a no-op
         self.assertIs(self_scheduler._scheduler, scheduler_before)
-        self.assertEqual(len(self_scheduler._scheduler.jobs), job_count_before)
+        self.assertEqual(len(self_scheduler._scheduler.get_jobs()), job_count_before)
 
 
 # ===========================================================================
