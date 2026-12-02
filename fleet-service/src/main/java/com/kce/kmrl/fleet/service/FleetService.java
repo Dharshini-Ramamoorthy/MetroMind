@@ -9,6 +9,7 @@ import com.kce.kmrl.fleet.dto.FleetOverrideRequest;
 import com.kce.kmrl.fleet.dto.FleetSummaryDto;
 import com.kce.kmrl.fleet.dto.ScheduleTripDto;
 import com.kce.kmrl.fleet.dto.TrackGroupDto;
+import com.kce.kmrl.fleet.exception.DependentServiceUnavailableException;
 import com.kce.kmrl.fleet.exception.InvalidRequestException;
 import com.kce.kmrl.fleet.exception.TrainNotFoundException;
 import com.kce.kmrl.fleet.model.AuditLedgerEntry;
@@ -30,7 +31,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
@@ -152,12 +155,31 @@ public class FleetService {
         ParsedTimePoint startPoint = parseTimePoint(start, "start");
         ParsedTimePoint endPoint = parseTimePoint(end, "end");
 
-        if (endPoint.dateTime != null && startPoint.dateTime != null) {
-            if (!endPoint.dateTime.isAfter(startPoint.dateTime)) {
+        if (startPoint.hasDate() != endPoint.hasDate()) {
+            throw new InvalidRequestException(
+                    "Availability start and end must both be ISO date-times or both be time-of-day values.");
+        }
+
+        LocalDateTime reqStartDateTime;
+        LocalDateTime reqEndDateTime;
+
+        if (startPoint.hasDate()) {
+            reqStartDateTime = startPoint.dateTime;
+            reqEndDateTime = endPoint.dateTime;
+            if (!reqEndDateTime.isAfter(reqStartDateTime)) {
                 throw new InvalidRequestException("Availability end time must be after start time.");
             }
-        } else if (endPoint.minutesOfDay <= startPoint.minutesOfDay) {
-            throw new InvalidRequestException("Availability end time must be after start time.");
+            if (ChronoUnit.DAYS.between(reqStartDateTime.toLocalDate(), reqEndDateTime.toLocalDate()) > 7) {
+                throw new InvalidRequestException("Availability window cannot span more than 7 days.");
+            }
+        } else {
+            if (endPoint.minutesOfDay <= startPoint.minutesOfDay) {
+                throw new InvalidRequestException(
+                        "Availability end time must be after start time (use ISO date-times for cross-midnight windows).");
+            }
+            LocalDate today = LocalDate.now(KOLKATA);
+            reqStartDateTime = today.atStartOfDay().plusMinutes(startPoint.minutesOfDay);
+            reqEndDateTime = today.atStartOfDay().plusMinutes(endPoint.minutesOfDay);
         }
 
         TrainAsset train = resolveTrainByIdOrNumber(trainId);
@@ -172,37 +194,50 @@ public class FleetService {
             return false;
         }
 
-        LocalDate targetDate = startPoint.date != null ? startPoint.date : LocalDate.now(KOLKATA);
-        ScheduleTripsResult tripsResult = scheduleServiceClient.fetchTripsForDate(targetDate);
-        if (!tripsResult.isAvailable()) {
-            log.warn("Train {} availability check failed safely: schedule-service is unavailable for {}.",
-                    trainId, targetDate);
-            return false;
-        }
+        LocalDate startDate = reqStartDateTime.toLocalDate();
+        LocalDate endDate = reqEndDateTime.toLocalDate();
 
-        int reqStartMin = startPoint.minutesOfDay;
-        int reqEndMin = endPoint.minutesOfDay;
-
-        for (ScheduleTripDto trip : tripsResult.getTrips()) {
-            if (trip == null || !isTripAssignedToTrain(trip, train)) {
-                continue;
-            }
-            String status = trip.getStatus() != null ? trip.getStatus().trim().toUpperCase() : "";
-            if (NON_BLOCKING_TRIP_STATUSES.contains(status)) {
-                continue;
-            }
-            Integer tripStart = resolveTripMinutes(trip.getStartMinutes(), trip.getStartTime());
-            Integer tripEnd = resolveTripMinutes(trip.getEndMinutes(), trip.getEndTime());
-            if (tripStart == null || tripEnd == null) {
-                log.warn("Trip {} assigned to {} lacks timing bounds; treating as conflicting.",
-                        trip.getTripCode(), train.getId());
+        for (LocalDate d = startDate; !d.isAfter(endDate); d = d.plusDays(1)) {
+            ScheduleTripsResult tripsResult = scheduleServiceClient.fetchTripsForDate(d);
+            if (!tripsResult.isAvailable()) {
+                log.warn("Train {} availability check failed safely: schedule-service is unavailable for {}.",
+                        trainId, d);
                 return false;
             }
-            if (reqStartMin < tripEnd && tripStart < reqEndMin) {
+            if (hasOverlappingTrip(tripsResult.getTrips(), train, d, reqStartDateTime, reqEndDateTime)) {
                 return false;
             }
         }
         return true;
+    }
+
+    private boolean hasOverlappingTrip(List<ScheduleTripDto> trips, TrainAsset train, LocalDate tripDate,
+                                       LocalDateTime reqStart, LocalDateTime reqEnd) {
+        for (ScheduleTripDto trip : trips) {
+            if (trip == null || !isTripAssignedToTrain(trip, train)) {
+                continue;
+            }
+            String status = trip.getStatus() != null ? trip.getStatus().trim().toUpperCase(Locale.ROOT) : "";
+            if (NON_BLOCKING_TRIP_STATUSES.contains(status)) {
+                continue;
+            }
+            Integer tripStartMin = resolveTripMinutes(trip.getStartMinutes(), trip.getStartTime());
+            Integer tripEndMin = resolveTripMinutes(trip.getEndMinutes(), trip.getEndTime());
+            if (tripStartMin == null || tripEndMin == null) {
+                log.warn("Trip {} assigned to {} lacks timing bounds; treating as conflicting.",
+                        trip.getTripCode(), train.getId());
+                return true;
+            }
+            LocalDateTime tripStart = tripDate.atStartOfDay().plusMinutes(tripStartMin);
+            LocalDateTime tripEnd = tripEndMin > tripStartMin
+                    ? tripDate.atStartOfDay().plusMinutes(tripEndMin)
+                    : tripDate.plusDays(1).atStartOfDay().plusMinutes(tripEndMin);
+
+            if (reqStart.isBefore(tripEnd) && tripStart.isBefore(reqEnd)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -300,14 +335,18 @@ public class FleetService {
 
     /**
      * Pure read-only classification of trains in the maintenance bucket.
-     * Does NOT mutate or save any database records.
+     * Fails fast with {@link DependentServiceUnavailableException} if maintenance-service
+     * is unavailable so unverified trains are never silently classified as standby/available.
      */
     private List<TrainAsset> classifyTrainsInMaintenance(List<TrainAsset> all, MaintenanceCheckResult maintResult) {
+        if (!maintResult.isAvailable()) {
+            throw new DependentServiceUnavailableException(
+                    "Maintenance service is unavailable; train maintenance status cannot be verified.");
+        }
         List<TrainAsset> maintenanceTrains = new ArrayList<>();
         for (TrainAsset train : all) {
-            boolean hasActiveTicket = maintResult.isAvailable()
-                    && matchesAnyIdentifier(train, maintResult.getActiveTrainIds());
-            if (hasActiveTicket || train.getStatus() == TrainStatus.IN_MAINTENANCE) {
+            if (matchesAnyIdentifier(train, maintResult.getActiveTrainIds())
+                    || train.getStatus() == TrainStatus.IN_MAINTENANCE) {
                 maintenanceTrains.add(train);
             }
         }
@@ -345,67 +384,75 @@ public class FleetService {
         String trimmed = raw.trim();
         try {
             LocalDateTime ldt = LocalDateTime.parse(trimmed);
-            return new ParsedTimePoint(ldt.toLocalDate(), ldt, ldt.getHour() * 60 + ldt.getMinute());
+            return new ParsedTimePoint(ldt, ldt.getHour() * 60 + ldt.getMinute());
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            OffsetDateTime odt = OffsetDateTime.parse(trimmed);
+            LocalDateTime ldt = odt.atZoneSameInstant(KOLKATA).toLocalDateTime();
+            return new ParsedTimePoint(ldt, ldt.getHour() * 60 + ldt.getMinute());
         } catch (DateTimeParseException ignored) {
         }
         try {
             Instant instant = Instant.parse(trimmed);
             LocalDateTime ldt = LocalDateTime.ofInstant(instant, KOLKATA);
-            return new ParsedTimePoint(ldt.toLocalDate(), ldt, ldt.getHour() * 60 + ldt.getMinute());
+            return new ParsedTimePoint(ldt, ldt.getHour() * 60 + ldt.getMinute());
         } catch (DateTimeParseException ignored) {
         }
         try {
             LocalTime lt = LocalTime.parse(trimmed);
-            return new ParsedTimePoint(null, null, lt.getHour() * 60 + lt.getMinute());
+            return new ParsedTimePoint(null, lt.getHour() * 60 + lt.getMinute());
         } catch (DateTimeParseException ignored) {
         }
         try {
             LocalTime lt = LocalTime.parse(trimmed, AM_PM_TIME);
-            return new ParsedTimePoint(null, null, lt.getHour() * 60 + lt.getMinute());
+            return new ParsedTimePoint(null, lt.getHour() * 60 + lt.getMinute());
         } catch (DateTimeParseException ignored) {
         }
         throw new InvalidRequestException("Invalid " + fieldName + " format: '" + raw + "'. Expected HH:mm, h:mm a, or ISO-8601.");
     }
 
     private static final class ParsedTimePoint {
-        private final LocalDate date;
         private final LocalDateTime dateTime;
         private final int minutesOfDay;
 
-        private ParsedTimePoint(LocalDate date, LocalDateTime dateTime, int minutesOfDay) {
-            this.date = date;
+        private ParsedTimePoint(LocalDateTime dateTime, int minutesOfDay) {
             this.dateTime = dateTime;
             this.minutesOfDay = minutesOfDay;
         }
+
+        private boolean hasDate() {
+            return dateTime != null;
+        }
     }
 
+    /**
+     * Exact normalized matching against train ID or train number.
+     * Avoids unsafe substring or digit-only matching (e.g. TS-01 must never match TS-010).
+     */
     private boolean matchesAnyIdentifier(TrainAsset train, Set<String> activeTicketTrains) {
-        if (train == null || activeTicketTrains == null || activeTicketTrains.isEmpty()) return false;
+        if (train == null || activeTicketTrains == null || activeTicketTrains.isEmpty()) {
+            return false;
+        }
 
-        String id = train.getId() != null ? train.getId().trim().toUpperCase() : "";
-        String number = train.getTrainNumber() != null ? train.getTrainNumber().trim().toUpperCase() : "";
+        String id = normalizeId(train.getId());
+        String number = normalizeId(train.getTrainNumber());
 
         for (String active : activeTicketTrains) {
-            if (active == null || active.isBlank()) continue;
-            String actUpper = active.trim().toUpperCase();
-
-            if (!id.isEmpty() && (id.equals(actUpper) || id.contains(actUpper) || actUpper.contains(id))) return true;
-            if (!number.isEmpty() && (number.equals(actUpper) || number.contains(actUpper) || actUpper.contains(number))) return true;
-
-            String actDigits = actUpper.replaceAll("\\D+", "");
-            if (!actDigits.isEmpty()) {
-                try {
-                    int actNum = Integer.parseInt(actDigits);
-                    String idDigits = id.replaceAll("\\D+", "");
-                    if (!idDigits.isEmpty() && Integer.parseInt(idDigits) == actNum) return true;
-
-                    String numDigits = number.replaceAll("\\D+", "");
-                    if (!numDigits.isEmpty() && Integer.parseInt(numDigits) == actNum) return true;
-                } catch (NumberFormatException ignored) {
-                }
+            String actNormalized = normalizeId(active);
+            if (actNormalized.isEmpty()) {
+                continue;
+            }
+            if ((!id.isEmpty() && id.equals(actNormalized))
+                    || (!number.isEmpty() && number.equals(actNormalized))) {
+                return true;
             }
         }
         return false;
+    }
+
+    private String normalizeId(String value) {
+        return value == null ? "" : value.trim().toUpperCase(Locale.ROOT);
     }
 
     @SuppressWarnings("unchecked")

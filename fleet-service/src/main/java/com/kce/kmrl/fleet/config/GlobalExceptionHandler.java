@@ -1,5 +1,6 @@
 package com.kce.kmrl.fleet.config;
 
+import com.kce.kmrl.fleet.exception.DependentServiceUnavailableException;
 import com.kce.kmrl.fleet.exception.InvalidRequestException;
 import com.kce.kmrl.fleet.exception.TrainNotFoundException;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
@@ -57,9 +58,11 @@ public class GlobalExceptionHandler {
                 .body(Map.of("error", "Your role does not have permission to perform this action."));
     }
 
-    @ExceptionHandler(CallNotPermittedException.class)
-    public ResponseEntity<Map<String, String>> handleCircuitOpen(CallNotPermittedException ex) {
+    @ExceptionHandler({CallNotPermittedException.class, DependentServiceUnavailableException.class})
+    public ResponseEntity<Map<String, String>> handleServiceUnavailable(RuntimeException ex) {
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
-                .body(Map.of("error", "A dependent service is temporarily unavailable. Please retry shortly."));
+                .body(Map.of("error", ex.getMessage() != null && !ex.getMessage().isBlank()
+                        ? ex.getMessage()
+                        : "A dependent service is temporarily unavailable. Please retry shortly."));
     }
 }

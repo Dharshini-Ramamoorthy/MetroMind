@@ -9,6 +9,7 @@ import com.kce.kmrl.fleet.config.FleetProperties;
 import com.kce.kmrl.fleet.dto.FleetSummaryDto;
 import com.kce.kmrl.fleet.dto.ScheduleTripDto;
 import com.kce.kmrl.fleet.dto.TrackGroupDto;
+import com.kce.kmrl.fleet.exception.DependentServiceUnavailableException;
 import com.kce.kmrl.fleet.exception.InvalidRequestException;
 import com.kce.kmrl.fleet.model.TrainAsset;
 import com.kce.kmrl.fleet.model.TrainStatus;
@@ -248,5 +249,75 @@ class FleetServiceBehaviorTest {
                 enforcer, "enforceNightMaintenanceWindowAt", LocalTime.of(23, 30));
         verify(mockFleetService, times(1)).updateTrainStatus("TS-01", TrainStatus.STANDBY);
         verify(mockFleetService, times(1)).updateTrainStatus("TS-02", TrainStatus.STANDBY);
+    }
+
+    @Test
+    void readEndpointsFailWithServiceUnavailableWhenMaintenanceServiceDown() {
+        TrainAsset standby = makeTrain("TS-01", "KMRL Set 01", TrainStatus.STANDBY);
+        when(trainRepository.findAll()).thenReturn(List.of(standby));
+        when(maintenanceClient.fetchActiveMaintenanceTrains())
+                .thenReturn(MaintenanceCheckResult.unavailable());
+
+        assertThrows(DependentServiceUnavailableException.class, () -> fleetService.getFleetSummary());
+        assertThrows(DependentServiceUnavailableException.class, () -> fleetService.getYardTrackGroups());
+        assertThrows(DependentServiceUnavailableException.class, () -> fleetService.getStandbyTrains());
+        verify(trainRepository, never()).save(any());
+    }
+
+    @Test
+    void exactTrainIdentifierMatchingPreventsSubstringOrDigitCollisions() {
+        TrainAsset ts01 = makeTrain("TS-01", "KMRL Set 01", TrainStatus.STANDBY);
+        TrainAsset ts010 = makeTrain("TS-010", "KMRL Set 010", TrainStatus.STANDBY);
+
+        when(trainRepository.findAll()).thenReturn(List.of(ts01, ts010));
+        when(maintenanceClient.fetchActiveMaintenanceTrains())
+                .thenReturn(MaintenanceCheckResult.available(Set.of("TS-010")));
+
+        FleetSummaryDto summary = fleetService.getFleetSummary();
+        List<TrainAsset> standby = fleetService.getStandbyTrains();
+
+        assertEquals(1, summary.getMaintenance());
+        assertEquals(1, summary.getStandby());
+        assertEquals(1, standby.size());
+        assertEquals("TS-01", standby.get(0).getId());
+    }
+
+    @Test
+    void availabilityRejectsMixedDateTimeAndTimeOnlyInputs() {
+        assertThrows(InvalidRequestException.class,
+                () -> fleetService.isTrainAvailable("TS-01", "2026-12-02T08:00:00", "09:00"));
+        assertThrows(InvalidRequestException.class,
+                () -> fleetService.isTrainAvailable("TS-01", "08:00", "2026-12-02T09:00:00"));
+    }
+
+    @Test
+    void availabilityHandlesCrossMidnightIsoWindowsAcrossBothDates() {
+        TrainAsset train = makeTrain("TS-01", "KMRL Set 01", TrainStatus.STANDBY);
+        when(trainRepository.findById("TS-01")).thenReturn(Optional.of(train));
+        when(maintenanceClient.fetchActiveMaintenanceTrains())
+                .thenReturn(MaintenanceCheckResult.available(Collections.emptySet()));
+
+        LocalDate day1 = LocalDate.of(2026, 12, 2);
+        LocalDate day2 = LocalDate.of(2026, 12, 3);
+
+        // Clear on day1, conflicting early-morning trip on day2 (00:30 - 01:15)
+        ScheduleTripDto earlyDay2Trip = new ScheduleTripDto();
+        earlyDay2Trip.setTripCode("RUN-NIGHT");
+        earlyDay2Trip.setAssignedTrainId("TS-01");
+        earlyDay2Trip.setStatus("PLANNED");
+        earlyDay2Trip.setStartMinutes(30);
+        earlyDay2Trip.setEndMinutes(75);
+
+        when(scheduleClient.fetchTripsForDate(day1))
+                .thenReturn(ScheduleTripsResult.available(Collections.emptyList()));
+        when(scheduleClient.fetchTripsForDate(day2))
+                .thenReturn(ScheduleTripsResult.available(List.of(earlyDay2Trip)));
+
+        assertFalse(fleetService.isTrainAvailable("TS-01", "2026-12-02T23:30:00", "2026-12-03T01:00:00"));
+
+        // When day2 is clear too, cross-midnight window is available
+        when(scheduleClient.fetchTripsForDate(day2))
+                .thenReturn(ScheduleTripsResult.available(Collections.emptyList()));
+        assertTrue(fleetService.isTrainAvailable("TS-01", "2026-12-02T23:30:00", "2026-12-03T01:00:00"));
     }
 }

@@ -2,6 +2,7 @@ package com.kce.kmrl.fleet;
 
 import com.kce.kmrl.fleet.config.GlobalExceptionHandler;
 import com.kce.kmrl.fleet.controller.FleetController;
+import com.kce.kmrl.fleet.exception.DependentServiceUnavailableException;
 import com.kce.kmrl.fleet.exception.InvalidRequestException;
 import com.kce.kmrl.fleet.exception.TrainNotFoundException;
 import com.kce.kmrl.fleet.security.GatewayHeaderAuthenticationFilter;
@@ -98,5 +99,23 @@ class FleetControllerSecurityAndValidationTest {
         mockMvc.perform(get("/api/v1/fleet/TS-99"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("Train not found: TS-99"));
+    }
+
+    @Test
+    void summaryAndYardReturn503WhenMaintenanceServiceUnavailable() throws Exception {
+        when(fleetService.getFleetSummary())
+                .thenThrow(new DependentServiceUnavailableException(
+                        "Maintenance service is unavailable; train maintenance status cannot be verified."));
+        when(fleetService.getYardTrackGroups())
+                .thenThrow(new DependentServiceUnavailableException(
+                        "Maintenance service is unavailable; train maintenance status cannot be verified."));
+
+        mockMvc.perform(get("/api/v1/fleet/summary"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value(
+                        "Maintenance service is unavailable; train maintenance status cannot be verified."));
+
+        mockMvc.perform(get("/api/v1/fleet/yard"))
+                .andExpect(status().isServiceUnavailable());
     }
 }
