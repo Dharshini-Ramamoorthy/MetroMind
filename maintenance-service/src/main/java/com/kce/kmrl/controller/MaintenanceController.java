@@ -1,5 +1,6 @@
 package com.kce.kmrl.controller;
 
+import com.kce.kmrl.dto.ApproverDecisionPayload;
 import com.kce.kmrl.dto.CertificateOfFitnessRequest;
 import com.kce.kmrl.dto.CreateTicketRequest;
 import com.kce.kmrl.dto.MaintenanceResponse;
@@ -14,7 +15,6 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/maintenance")
@@ -60,8 +60,8 @@ public class MaintenanceController {
     @RequestMapping(value = "/tickets/{id}/status", method = {RequestMethod.PATCH, RequestMethod.PUT})
     public ResponseEntity<MaintenanceResponse> applyApproverDecision(
             @PathVariable String id,
-            @RequestBody Map<String, String> body) {
-        return ResponseEntity.ok(maintenanceService.applyApproverDecision(id, body.get("status"), body.get("comments")));
+            @Valid @RequestBody ApproverDecisionPayload body) {
+        return ResponseEntity.ok(maintenanceService.applyApproverDecision(id, body.getStatus(), body.getComments()));
     }
 
     @PreAuthorize("hasRole('MDS')")

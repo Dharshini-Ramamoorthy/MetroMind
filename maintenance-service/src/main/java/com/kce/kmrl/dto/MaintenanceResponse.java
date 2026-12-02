@@ -25,6 +25,7 @@ public class MaintenanceResponse {
     private String cofSubmittedBy;
     private Instant cofSubmittedAt;
     private boolean approvalSubmissionFailed;
+    private boolean approvalSubmitted;
     private boolean fleetStatusSyncFailed;
     private String pendingFleetStatus;
 
@@ -62,6 +63,8 @@ public class MaintenanceResponse {
     public void setCofSubmittedAt(Instant cofSubmittedAt) { this.cofSubmittedAt = cofSubmittedAt; }
     public boolean isApprovalSubmissionFailed() { return approvalSubmissionFailed; }
     public void setApprovalSubmissionFailed(boolean v) { this.approvalSubmissionFailed = v; }
+    public boolean isApprovalSubmitted() { return approvalSubmitted; }
+    public void setApprovalSubmitted(boolean approvalSubmitted) { this.approvalSubmitted = approvalSubmitted; }
     public boolean isFleetStatusSyncFailed() { return fleetStatusSyncFailed; }
     public void setFleetStatusSyncFailed(boolean fleetStatusSyncFailed) { this.fleetStatusSyncFailed = fleetStatusSyncFailed; }
     public String getPendingFleetStatus() { return pendingFleetStatus; }

@@ -18,12 +18,15 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
+import java.util.Map;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.ResourceAccessException;
@@ -71,7 +74,7 @@ class MaintenanceServiceImplTest {
     private MultipartFile validCofDocument() {
         return new MockMultipartFile(
                 "document", "cof.pdf", "application/pdf",
-                "not a real pdf, just test bytes".getBytes());
+                "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n".getBytes());
     }
 
     private MultipartFile emptyDocument() {
@@ -328,6 +331,9 @@ class MaintenanceServiceImplTest {
 
         @Test
         void acceptsCoF_withValidDocument() {
+            mockServer.expect(manyTimes(), requestTo("http://approver-service/api/approver/tasks/pending"))
+                    .andExpect(method(HttpMethod.GET))
+                    .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
             mockServer.expect(manyTimes(), requestTo("http://approver-service/api/approver/tasks/submit"))
                     .andExpect(method(HttpMethod.POST))
                     .andRespond(withSuccess());
@@ -665,6 +671,123 @@ class MaintenanceServiceImplTest {
             assertFalse(ticket.isFleetStatusSyncFailed());
             assertNull(ticket.getPendingFleetStatus());
             mockServer.verify();
+        }
+
+        @Test
+        void beginRoutineMaintenance_recordsWithdrawalFailedAndAllowsRetry_whenScheduleFails() {
+            Maintenance ticket = buildTicketWithRepairType(
+                    "rc-man-1", "KMRL-806", MaintenanceStatus.SCHEDULED, RepairType.ROUTINE_CHECK);
+            ticket.setPlannedMaintenanceDate(LocalDate.now());
+            when(repository.findById("rc-man-1")).thenReturn(Optional.of(ticket));
+            when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+            mockServer.expect(requestTo("http://schedule-service/api/v1/schedule/trips/withdraw-train"))
+                    .andExpect(method(HttpMethod.POST))
+                    .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+
+            assertThrows(WithdrawalFailedException.class, () -> service.beginRoutineMaintenance("rc-man-1"));
+            assertEquals(MaintenanceStatus.SCHEDULED, ticket.getStatus());
+            assertFalse(ticket.isTrainPulled());
+            assertEquals(TrainWithdrawalStatus.WITHDRAWAL_FAILED, ticket.getWithdrawalStatus());
+
+            // Retry withdrawal now succeeds
+            mockServer.verify();
+            mockServer.reset();
+            mockServer.expect(requestTo("http://schedule-service/api/v1/schedule/trips/withdraw-train"))
+                    .andExpect(method(HttpMethod.POST))
+                    .andRespond(withSuccess());
+            mockServer.expect(requestTo("http://fleet-service/api/v1/fleet/KMRL-806/status"))
+                    .andExpect(method(HttpMethod.PUT))
+                    .andRespond(withSuccess());
+
+            MaintenanceResponse retried = service.retryWithdrawal("rc-man-1");
+            assertEquals(MaintenanceStatus.IN_PROGRESS, retried.getStatus());
+            assertTrue(retried.isTrainPulled());
+            assertEquals(TrainWithdrawalStatus.PULLED, retried.getWithdrawalStatus());
+            mockServer.verify();
+        }
+
+        @Test
+        void deleteTicket_preservesCancelledAuditAndThrows503_whenFleetRestoreFails() {
+            Maintenance ticket = buildTicket("del-fail", "KMRL-807", MaintenanceStatus.IN_PROGRESS);
+            ticket.setTrainPulled(true);
+            when(repository.findById("del-fail")).thenReturn(Optional.of(ticket));
+            when(repository.findByTrainNumber("KMRL-807")).thenReturn(List.of(ticket));
+            when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+            mockServer.expect(requestTo("http://fleet-service/api/v1/fleet/KMRL-807/status"))
+                    .andExpect(method(HttpMethod.PUT))
+                    .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+
+            assertThrows(DependentServiceUnavailableException.class, () -> service.deleteTicket("del-fail"));
+            verify(repository, never()).deleteById("del-fail");
+            assertEquals(MaintenanceStatus.CANCELLED, ticket.getStatus());
+            assertTrue(ticket.isFleetStatusSyncFailed());
+            assertEquals("STANDBY", ticket.getPendingFleetStatus());
+            mockServer.verify();
+        }
+
+        @Test
+        void createTicket_rejectsConcurrentDuplicateCreation_viaAtomicTrainLock() {
+            stubFleetVerifyOk("KMRL-808");
+            doThrow(new DuplicateKeyException("duplicate trainNumber"))
+                    .when(mongoTemplate).insert(any(Map.class), eq("maintenance_train_locks"));
+
+            CreateTicketRequest req = new CreateTicketRequest();
+            req.setTrainNumber("KMRL-808");
+            req.setDescription("Concurrent ticket");
+            req.setRepairType(RepairType.ROUTINE_CHECK);
+            req.setPlannedMaintenanceDate(LocalDate.now().plusDays(1));
+            req.setCreatedBy("mds-user");
+
+            assertThrows(InvalidRequestException.class, () -> service.createTicket(req));
+            verify(repository, never()).save(any());
+        }
+
+        @Test
+        void retryApprovalSubmission_skipsDuplicatePost_whenPendingTaskAlreadyExistsOnApprover() {
+            Maintenance ticket = buildTicket("idemp-1", "KMRL-809", MaintenanceStatus.PENDING_CLOSURE);
+            ticket.setApprovalSubmissionFailed(true);
+            ticket.setApprovalIdempotencyKey("CERTIFICATE_OF_FITNESS:idemp-1");
+            ticket.setCofSubmittedBy("Eng");
+            when(repository.findById("idemp-1")).thenReturn(Optional.of(ticket));
+            when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+            // Approver already has the task from an earlier call whose response was lost
+            mockServer.expect(requestTo("http://approver-service/api/approver/tasks/pending"))
+                    .andExpect(method(HttpMethod.GET))
+                    .andRespond(withSuccess(
+                            "[{\"targetEntityId\":\"idemp-1\",\"requestType\":\"CERTIFICATE_OF_FITNESS\"}]",
+                            MediaType.APPLICATION_JSON));
+
+            MaintenanceResponse res = service.retryApprovalSubmission("idemp-1");
+            assertFalse(res.isApprovalSubmissionFailed());
+            assertTrue(res.isApprovalSubmitted());
+            mockServer.verify();
+        }
+
+        @Test
+        void markTrainPulled_throwsTicketNotFound_whenMissing() {
+            when(repository.findById("missing-id")).thenReturn(Optional.empty());
+            assertThrows(TicketNotFoundException.class,
+                    () -> service.markTrainPulled("missing-id", "KMRL-810"));
+        }
+
+        @Test
+        void submitCoF_rejectsSpoofedPdfContent() {
+            Maintenance ticket = buildTicket("cof-spoof", "KMRL-811", MaintenanceStatus.IN_PROGRESS);
+            when(repository.findById("cof-spoof")).thenReturn(Optional.of(ticket));
+
+            MockMultipartFile spoofed = new MockMultipartFile(
+                    "document", "fake.pdf", "application/pdf",
+                    "not a real pdf binary".getBytes());
+
+            CertificateOfFitnessRequest req = new CertificateOfFitnessRequest();
+            req.setEngineerName("Eng");
+
+            assertThrows(InvalidRequestException.class,
+                    () -> service.submitCertificateOfFitness("cof-spoof", req, spoofed));
+            verify(repository, never()).save(any());
         }
     }
 

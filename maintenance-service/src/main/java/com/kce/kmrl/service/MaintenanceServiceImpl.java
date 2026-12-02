@@ -12,6 +12,7 @@ import com.kce.kmrl.exception.InvalidRequestException;
 import com.kce.kmrl.exception.TicketNotFoundException;
 import com.kce.kmrl.exception.WithdrawalFailedException;
 import com.kce.kmrl.repository.MaintenanceRepository;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,8 +20,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -56,7 +60,9 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     private static final Set<String> ALLOWED_COF_EXTENSIONS =
             Set.of(".pdf", ".png", ".jpg", ".jpeg");
 
+    private static final String TRAIN_CREATION_LOCK_COLLECTION = "maintenance_train_locks";
     private static final long ACTIVATION_CLAIM_TTL_SECONDS = 120L;
+    private static final long CREATION_LOCK_TTL_SECONDS = 30L;
 
     private final MaintenanceRepository maintenanceRepository;
     private final RestClient loadBalancedRestClient;
@@ -92,18 +98,76 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         catch (IOException e) { throw new IllegalStateException("Could not create CoF upload directory: " + this.uploadDir, e); }
     }
 
+    @PostConstruct
+    public void ensureLockIndexes() {
+        if (mongoTemplate == null) {
+            return;
+        }
+        try {
+            mongoTemplate.indexOps(TRAIN_CREATION_LOCK_COLLECTION)
+                    .ensureIndex(new Index("trainNumber", Sort.Direction.ASC).unique());
+            mongoTemplate.indexOps(TRAIN_CREATION_LOCK_COLLECTION)
+                    .ensureIndex(new Index("expiresAt", Sort.Direction.ASC).expire(0));
+        } catch (Exception e) {
+            log.warn("Could not ensure indexes on {}: {}", TRAIN_CREATION_LOCK_COLLECTION, e.getMessage());
+        }
+    }
+
     @Override
     public MaintenanceResponse createTicket(CreateTicketRequest request) {
-        List<Maintenance> existing = maintenanceRepository.findByTrainNumber(request.getTrainNumber());
-        boolean hasUnresolved = existing.stream().anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
-        if (hasUnresolved) {
-            throw new InvalidRequestException("Train " + request.getTrainNumber() + " already has an unresolved maintenance ticket.");
+        String trainNumber = request.getTrainNumber() != null ? request.getTrainNumber().trim() : "";
+
+        String lockHolder = UUID.randomUUID().toString();
+        acquireTrainCreationLock(trainNumber, lockHolder);
+        try {
+            List<Maintenance> existing = maintenanceRepository.findByTrainNumber(trainNumber);
+            boolean hasUnresolved = existing.stream().anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
+            if (hasUnresolved) {
+                throw new InvalidRequestException("Train " + trainNumber + " already has an unresolved maintenance ticket.");
+            }
+            verifyTrainExistsOnFleet(trainNumber);
+            if (request.getRepairType() == RepairType.ROUTINE_CHECK) {
+                return createRoutineCheckTicket(request);
+            }
+            return createImmediateWithdrawalTicket(request);
+        } finally {
+            releaseTrainCreationLock(trainNumber, lockHolder);
         }
-        verifyTrainExistsOnFleet(request.getTrainNumber());
-        if (request.getRepairType() == RepairType.ROUTINE_CHECK) {
-            return createRoutineCheckTicket(request);
+    }
+
+    private void acquireTrainCreationLock(String trainNumber, String lockHolder) {
+        if (mongoTemplate == null) {
+            return;
         }
-        return createImmediateWithdrawalTicket(request);
+        String normalized = trainNumber.toUpperCase(Locale.ROOT);
+        Instant now = Instant.now();
+        try {
+            mongoTemplate.remove(Query.query(
+                    Criteria.where("trainNumber").is(normalized).and("expiresAt").lt(now)),
+                    TRAIN_CREATION_LOCK_COLLECTION);
+
+            Map<String, Object> doc = new HashMap<>();
+            doc.put("trainNumber", normalized);
+            doc.put("holderId", lockHolder);
+            doc.put("expiresAt", now.plusSeconds(CREATION_LOCK_TTL_SECONDS));
+            mongoTemplate.insert(doc, TRAIN_CREATION_LOCK_COLLECTION);
+        } catch (DuplicateKeyException e) {
+            throw new InvalidRequestException("A maintenance ticket is already being created for train " + trainNumber + ". Please retry.");
+        }
+    }
+
+    private void releaseTrainCreationLock(String trainNumber, String lockHolder) {
+        if (mongoTemplate == null) {
+            return;
+        }
+        try {
+            mongoTemplate.remove(Query.query(
+                    Criteria.where("trainNumber").is(trainNumber.toUpperCase(Locale.ROOT))
+                            .and("holderId").is(lockHolder)),
+                    TRAIN_CREATION_LOCK_COLLECTION);
+        } catch (Exception e) {
+            log.warn("Failed to release creation lock for train {}: {}", trainNumber, e.getMessage());
+        }
     }
 
     private MaintenanceResponse createRoutineCheckTicket(CreateTicketRequest request) {
@@ -146,16 +210,13 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         try {
             withdrawTrainFromSchedule(saved.getTrainNumber(), saved.getId());
         } catch (WithdrawalFailedException e) {
+            saved.setTrainPulled(false);
             saved.setWithdrawalStatus(TrainWithdrawalStatus.WITHDRAWAL_FAILED);
             saved = maintenanceRepository.save(saved);
             log.error("{}", e.getMessage());
             return mapToResponse(saved);
         }
-        saved.setTrainPulled(true);
-        saved.setWithdrawalStatus(TrainWithdrawalStatus.PULLED);
-        saved.setTrainPulledAt(Instant.now());
-        saved.setStatus(MaintenanceStatus.IN_PROGRESS);
-        saved = maintenanceRepository.save(saved);
+        saved = completeWithdrawalAndPersist(saved);
         saved = syncFleetTrainStatus(saved, "IN_MAINTENANCE");
         log.info("Ticket {} ({}) created for train {}. Train is IN_MAINTENANCE (fleetSyncFailed={}).",
                 saved.getId(), saved.getRepairType(), saved.getTrainNumber(), saved.isFleetStatusSyncFailed());
@@ -175,16 +236,40 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         if (LocalDate.now().isBefore(plannedDate)) {
             throw new InvalidRequestException("Cannot begin routine maintenance before planned date " + plannedDate + " (today is " + LocalDate.now() + ").");
         }
-        withdrawTrainFromSchedule(ticket.getTrainNumber(), ticketId);
-        ticket.setTrainPulled(true);
-        ticket.setWithdrawalStatus(TrainWithdrawalStatus.PULLED);
-        ticket.setTrainPulledAt(Instant.now());
-        ticket.setStatus(MaintenanceStatus.IN_PROGRESS);
-        Maintenance saved = maintenanceRepository.save(ticket);
+        ticket.setWithdrawalStatus(TrainWithdrawalStatus.WITHDRAWAL_PENDING);
+        ticket = maintenanceRepository.save(ticket);
+        try {
+            withdrawTrainFromSchedule(ticket.getTrainNumber(), ticketId);
+        } catch (WithdrawalFailedException e) {
+            ticket.setTrainPulled(false);
+            ticket.setWithdrawalStatus(TrainWithdrawalStatus.WITHDRAWAL_FAILED);
+            ticket.setStatus(MaintenanceStatus.SCHEDULED);
+            maintenanceRepository.save(ticket);
+            log.error("Schedule withdrawal failed in beginRoutineMaintenance for ticket {} (train {}): {}",
+                    ticketId, ticket.getTrainNumber(), e.getMessage());
+            throw e;
+        }
+        Maintenance saved = completeWithdrawalAndPersist(ticket);
         saved = syncFleetTrainStatus(saved, "IN_MAINTENANCE");
         log.info("Routine maintenance begun for ticket {} (train {}). Train is IN_MAINTENANCE (fleetSyncFailed={}).",
                 ticketId, ticket.getTrainNumber(), saved.isFleetStatusSyncFailed());
         return mapToResponse(saved);
+    }
+
+    private Maintenance completeWithdrawalAndPersist(Maintenance ticket) {
+        ticket.setTrainPulled(true);
+        ticket.setWithdrawalStatus(TrainWithdrawalStatus.PULLED);
+        ticket.setTrainPulledAt(Instant.now());
+        ticket.setStatus(MaintenanceStatus.IN_PROGRESS);
+        try {
+            return maintenanceRepository.save(ticket);
+        } catch (Exception saveEx) {
+            log.error("CRITICAL: Schedule withdrawal succeeded for ticket {} (train {}), but persisting PULLED/IN_PROGRESS state failed: {}",
+                    ticket.getId(), ticket.getTrainNumber(), saveEx.getMessage(), saveEx);
+            throw new IllegalStateException(
+                    "Schedule withdrawal succeeded for train " + ticket.getTrainNumber()
+                            + ", but failed to persist ticket " + ticket.getId() + ": " + saveEx.getMessage(), saveEx);
+        }
     }
 
     @Scheduled(fixedRate = 20000)
@@ -201,6 +286,8 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             try {
                 log.info("Auto-activating scheduled routine maintenance on date {} for ticket {} (train {})",
                         ticket.getPlannedMaintenanceDate(), ticket.getId(), ticket.getTrainNumber());
+                ticket.setWithdrawalStatus(TrainWithdrawalStatus.WITHDRAWAL_PENDING);
+                ticket = maintenanceRepository.save(ticket);
                 try {
                     withdrawTrainFromSchedule(ticket.getTrainNumber(), ticket.getId());
                 } catch (Exception e) {
@@ -213,11 +300,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
                     maintenanceRepository.save(ticket);
                     continue;
                 }
-                ticket.setTrainPulled(true);
-                ticket.setWithdrawalStatus(TrainWithdrawalStatus.PULLED);
-                ticket.setTrainPulledAt(Instant.now());
-                ticket.setStatus(MaintenanceStatus.IN_PROGRESS);
-                Maintenance saved = maintenanceRepository.save(ticket);
+                Maintenance saved = completeWithdrawalAndPersist(ticket);
                 syncFleetTrainStatus(saved, "IN_MAINTENANCE");
             } catch (Exception e) {
                 log.error("Failed to auto-activate scheduled ticket {}: {}", ticket.getId(), e.getMessage());
@@ -353,12 +436,21 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         ticket.setCofDocumentOriginalFileName(document.getOriginalFilename());
         ticket.setApprovalSubmissionFailed(false);
         Maintenance saved = maintenanceRepository.save(ticket);
+        String idempotencyKey = "CERTIFICATE_OF_FITNESS:" + saved.getId();
+        saved.setApprovalIdempotencyKey(idempotencyKey);
+        saved = maintenanceRepository.save(saved);
         String remarks = (request != null && request.getRemarks() != null) ? request.getRemarks() : "";
         String description = "Maintenance work completed by " + engineer + " for train " + saved.getTrainNumber() + ". Requesting operational clearance." + (!remarks.isBlank() ? " Notes: " + remarks : "");
         try {
-            doSubmitApprovalTask(saved.getId(), "CERTIFICATE_OF_FITNESS", "Certificate of Fitness (CoF): Train " + saved.getTrainNumber(), description, engineer);
+            submitApprovalIdempotently(saved.getId(), "CERTIFICATE_OF_FITNESS",
+                    "Certificate of Fitness (CoF): Train " + saved.getTrainNumber(),
+                    description, engineer, idempotencyKey);
+            saved.setApprovalSubmitted(true);
+            saved.setApprovalSubmissionFailed(false);
+            saved = maintenanceRepository.save(saved);
         } catch (Exception e) {
-            log.error("Approval task submission FAILED for ticket {} (train {}). Retry via POST /tickets/{}/retry-approval. Cause: {}", saved.getId(), saved.getTrainNumber(), saved.getId(), e.getMessage());
+            log.error("Approval task submission FAILED for ticket {} (train {}). Retry via POST /tickets/{}/retry-approval. Cause: {}",
+                    saved.getId(), saved.getTrainNumber(), saved.getId(), e.getMessage());
             saved.setApprovalSubmissionFailed(true);
             saved = maintenanceRepository.save(saved);
         }
@@ -375,30 +467,38 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             throw new InvalidRequestException("Ticket " + ticketId + " does not have a pending approval submission failure.");
         }
         String engineer = ticket.getCofSubmittedBy() != null ? ticket.getCofSubmittedBy() : "MaintenanceEngineer";
-        doSubmitApprovalTask(ticket.getId(), "CERTIFICATE_OF_FITNESS", "Certificate of Fitness (CoF): Train " + ticket.getTrainNumber(),
-                "Retry: Maintenance work completed by " + engineer + " for train " + ticket.getTrainNumber() + ". Requesting operational clearance.", engineer);
+        String idempotencyKey = ticket.getApprovalIdempotencyKey() != null && !ticket.getApprovalIdempotencyKey().isBlank()
+                ? ticket.getApprovalIdempotencyKey()
+                : "CERTIFICATE_OF_FITNESS:" + ticket.getId();
+        ticket.setApprovalIdempotencyKey(idempotencyKey);
+
+        submitApprovalIdempotently(ticket.getId(), "CERTIFICATE_OF_FITNESS",
+                "Certificate of Fitness (CoF): Train " + ticket.getTrainNumber(),
+                "Retry: Maintenance work completed by " + engineer + " for train " + ticket.getTrainNumber() + ". Requesting operational clearance.",
+                engineer, idempotencyKey);
+
+        ticket.setApprovalSubmitted(true);
         ticket.setApprovalSubmissionFailed(false);
         Maintenance saved = maintenanceRepository.save(ticket);
-        log.info("Approval task successfully re-submitted for ticket {} after prior failure.", ticketId);
+        log.info("Approval task confirmed for ticket {} (idempotencyKey={}).", ticketId, idempotencyKey);
         return mapToResponse(saved);
     }
 
     @Override
     public MaintenanceResponse retryWithdrawal(String ticketId) {
         Maintenance ticket = maintenanceRepository.findById(ticketId).orElseThrow(() -> new TicketNotFoundException(ticketId));
-        if (ticket.getWithdrawalStatus() != TrainWithdrawalStatus.WITHDRAWAL_FAILED) {
-            throw new InvalidRequestException("Withdrawal retry is only valid for tickets with WITHDRAWAL_FAILED status. Current: " + ticket.getWithdrawalStatus());
+        boolean retryable = ticket.getWithdrawalStatus() == TrainWithdrawalStatus.WITHDRAWAL_FAILED
+                || (ticket.getWithdrawalStatus() == TrainWithdrawalStatus.WITHDRAWAL_PENDING && !ticket.isTrainPulled());
+        if (!retryable) {
+            throw new InvalidRequestException("Withdrawal retry is only valid for tickets with WITHDRAWAL_FAILED or pending unpulled status. Current: " + ticket.getWithdrawalStatus());
         }
         try {
             withdrawTrainFromSchedule(ticket.getTrainNumber(), ticket.getId());
-            ticket.setTrainPulled(true);
-            ticket.setWithdrawalStatus(TrainWithdrawalStatus.PULLED);
-            ticket.setTrainPulledAt(Instant.now());
-            ticket.setStatus(MaintenanceStatus.IN_PROGRESS);
-            Maintenance saved = maintenanceRepository.save(ticket);
+            Maintenance saved = completeWithdrawalAndPersist(ticket);
             saved = syncFleetTrainStatus(saved, "IN_MAINTENANCE");
             return mapToResponse(saved);
         } catch (WithdrawalFailedException e) {
+            ticket.setTrainPulled(false);
             ticket.setWithdrawalStatus(TrainWithdrawalStatus.WITHDRAWAL_FAILED);
             maintenanceRepository.save(ticket);
             throw e;
@@ -414,6 +514,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         if (!ALLOWED_COF_EXTENSIONS.contains(ext)) {
             throw new InvalidRequestException("Invalid document extension. Allowed types are: .pdf, .png, .jpg, .jpeg.");
         }
+        validateCofContentAndSignature(document, ext);
         String stored = ticketId + "_" + UUID.randomUUID() + ext;
         Path target = uploadDir.resolve(stored);
         if (!target.normalize().startsWith(uploadDir)) {
@@ -421,6 +522,40 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         }
         try { Files.copy(document.getInputStream(), target); log.info("CoF document for ticket {} stored as {}", ticketId, stored); return stored; }
         catch (IOException e) { throw new InvalidRequestException("Failed to store the CoF document: " + e.getMessage()); }
+    }
+
+    private void validateCofContentAndSignature(MultipartFile document, String ext) {
+        String contentType = document.getContentType();
+        if (contentType != null && !contentType.isBlank()) {
+            String ct = contentType.trim().toLowerCase(Locale.ROOT);
+            boolean validMime = switch (ext) {
+                case ".pdf" -> ct.equals("application/pdf");
+                case ".png" -> ct.equals("image/png");
+                case ".jpg", ".jpeg" -> ct.equals("image/jpeg") || ct.equals("image/jpg");
+                default -> false;
+            };
+            if (!validMime) {
+                throw new InvalidRequestException("CoF document content type '" + contentType + "' does not match extension '" + ext + "'.");
+            }
+        }
+        byte[] header;
+        try {
+            header = document.getBytes();
+        } catch (IOException e) {
+            throw new InvalidRequestException("Failed to read CoF document bytes: " + e.getMessage());
+        }
+        boolean validSignature = switch (ext) {
+            case ".pdf" -> header.length >= 4
+                    && header[0] == '%' && header[1] == 'P' && header[2] == 'D' && header[3] == 'F';
+            case ".png" -> header.length >= 4
+                    && (header[0] & 0xFF) == 0x89 && header[1] == 'P' && header[2] == 'N' && header[3] == 'G';
+            case ".jpg", ".jpeg" -> header.length >= 3
+                    && (header[0] & 0xFF) == 0xFF && (header[1] & 0xFF) == 0xD8 && (header[2] & 0xFF) == 0xFF;
+            default -> false;
+        };
+        if (!validSignature) {
+            throw new InvalidRequestException("CoF document content does not match a valid " + ext + " file signature.");
+        }
     }
 
     @Override
@@ -433,24 +568,64 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         return new FileSystemResource(filePath);
     }
 
-    private void doSubmitApprovalTask(String targetId, String type, String title, String desc, String requestedBy) {
+    private void submitApprovalIdempotently(String targetId, String type, String title, String desc,
+                                            String requestedBy, String idempotencyKey) {
+        if (hasExistingPendingApprovalTask(targetId, type)) {
+            log.info("Approval task for ticket {} ({}) already exists on approver-service; skipping duplicate submission.",
+                    targetId, type);
+            return;
+        }
+        doSubmitApprovalTask(targetId, type, title, desc, requestedBy, idempotencyKey);
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean hasExistingPendingApprovalTask(String targetId, String requestType) {
+        try {
+            List<Map<String, Object>> pending = loadBalancedRestClient.get()
+                    .uri("http://approver-service/api/approver/tasks/pending")
+                    .header("X-User-Id", SYSTEM_USER_ID)
+                    .header("X-User-Role", "SADA")
+                    .retrieve()
+                    .body(List.class);
+            if (pending == null) {
+                return false;
+            }
+            for (Map<String, Object> task : pending) {
+                if (task == null) continue;
+                Object entityId = task.get("targetEntityId");
+                Object type = task.get("requestType");
+                if (Objects.equals(targetId, entityId) && Objects.equals(requestType, type)) {
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Could not pre-check pending approval tasks for {}: {}", targetId, e.getMessage());
+        }
+        return false;
+    }
+
+    private void doSubmitApprovalTask(String targetId, String type, String title, String desc,
+                                      String requestedBy, String idempotencyKey) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("targetEntityId", targetId); payload.put("requestType", type);
         payload.put("title", title); payload.put("description", desc);
         payload.put("requestedBy", requestedBy != null ? requestedBy : "MaintenanceEngineer");
         loadBalancedRestClient.post().uri("http://approver-service/api/approver/tasks/submit")
                 .header("X-User-Id", SYSTEM_USER_ID).header("X-User-Role", SYSTEM_USER_ROLE)
+                .header("Idempotency-Key", idempotencyKey)
                 .body(payload).retrieve().toBodilessEntity();
-        log.info("Submitted {} approval task to approver-service for ticket {}", type, targetId);
+        log.info("Submitted {} approval task to approver-service for ticket {} (idempotencyKey={})",
+                type, targetId, idempotencyKey);
     }
 
     @Override
     public void markTrainPulled(String ticketId, String trainNumber) {
-        Maintenance ticket = maintenanceRepository.findById(ticketId).orElse(null);
-        if (ticket != null && !ticket.getTrainNumber().equals(trainNumber)) {
+        Maintenance ticket = maintenanceRepository.findById(ticketId)
+                .orElseThrow(() -> new TicketNotFoundException(ticketId));
+        if (!ticket.getTrainNumber().equals(trainNumber)) {
             throw new InvalidRequestException("Ticket train number '" + ticket.getTrainNumber() + "' does not match provided train number '" + trainNumber + "'.");
         }
-        if (ticket == null || ticket.isTrainPulled()) return;
+        if (ticket.isTrainPulled()) return;
         ticket.setTrainPulled(true);
         ticket.setWithdrawalStatus(TrainWithdrawalStatus.PULLED);
         ticket.setTrainPulledAt(Instant.now());
@@ -475,13 +650,27 @@ public class MaintenanceServiceImpl implements MaintenanceService {
                 || status == MaintenanceStatus.REJECTED || status == MaintenanceStatus.CANCELLED) {
             throw new InvalidRequestException("Ticket " + ticketId + " cannot be deleted in state " + status + ". These are audit records.");
         }
-        maintenanceRepository.deleteById(ticketId);
-        log.info("Ticket {} (train {}, status {}) deleted.", ticketId, ticket.getTrainNumber(), status);
         if (ticket.isTrainPulled()) {
             List<Maintenance> remaining = maintenanceRepository.findByTrainNumber(ticket.getTrainNumber());
-            boolean hasOtherUnresolved = remaining.stream().anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
-            if (!hasOtherUnresolved) { updateFleetTrainStatus(ticket.getTrainNumber(), "STANDBY"); }
+            boolean hasOtherUnresolved = remaining.stream()
+                    .filter(m -> !Objects.equals(m.getId(), ticketId))
+                    .anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
+            if (!hasOtherUnresolved) {
+                boolean restored = updateFleetTrainStatus(ticket.getTrainNumber(), "STANDBY");
+                if (!restored) {
+                    ticket.setStatus(MaintenanceStatus.CANCELLED);
+                    ticket.setFleetStatusSyncFailed(true);
+                    ticket.setPendingFleetStatus("STANDBY");
+                    ticket.setApproverComments("Ticket cancelled; pending Fleet STANDBY restoration.");
+                    maintenanceRepository.save(ticket);
+                    throw new DependentServiceUnavailableException(
+                            "Cannot delete ticket " + ticketId + ": fleet-service failed to restore train "
+                                    + ticket.getTrainNumber() + " to STANDBY. Ticket marked CANCELLED for retry.");
+                }
+            }
         }
+        maintenanceRepository.deleteById(ticketId);
+        log.info("Ticket {} (train {}, status {}) deleted.", ticketId, ticket.getTrainNumber(), status);
     }
 
     private void verifyTrainExistsOnFleet(String trainId) {
@@ -542,6 +731,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         res.setTrainPulledAt(m.getTrainPulledAt()); res.setCofSubmittedBy(m.getCofSubmittedBy());
         res.setCofSubmittedAt(m.getCofSubmittedAt()); res.setCofDocumentOriginalFileName(m.getCofDocumentOriginalFileName());
         res.setApprovalSubmissionFailed(m.isApprovalSubmissionFailed());
+        res.setApprovalSubmitted(m.isApprovalSubmitted());
         res.setFleetStatusSyncFailed(m.isFleetStatusSyncFailed());
         res.setPendingFleetStatus(m.getPendingFleetStatus());
         if (m.getCofDocumentStoredFileName() != null && !m.getCofDocumentStoredFileName().isBlank()) {

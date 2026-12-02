@@ -26,6 +26,8 @@ public class Maintenance {
     private String cofSubmittedBy;
     private Instant cofSubmittedAt;
     private boolean approvalSubmissionFailed = false;
+    private boolean approvalSubmitted = false;
+    private String approvalIdempotencyKey;
     private boolean fleetStatusSyncFailed = false;
     private String pendingFleetStatus;
     private Instant activationClaimedAt;
@@ -67,6 +69,10 @@ public class Maintenance {
     public void setCofSubmittedAt(Instant cofSubmittedAt) { this.cofSubmittedAt = cofSubmittedAt; }
     public boolean isApprovalSubmissionFailed() { return approvalSubmissionFailed; }
     public void setApprovalSubmissionFailed(boolean v) { this.approvalSubmissionFailed = v; }
+    public boolean isApprovalSubmitted() { return approvalSubmitted; }
+    public void setApprovalSubmitted(boolean approvalSubmitted) { this.approvalSubmitted = approvalSubmitted; }
+    public String getApprovalIdempotencyKey() { return approvalIdempotencyKey; }
+    public void setApprovalIdempotencyKey(String approvalIdempotencyKey) { this.approvalIdempotencyKey = approvalIdempotencyKey; }
     public boolean isFleetStatusSyncFailed() { return fleetStatusSyncFailed; }
     public void setFleetStatusSyncFailed(boolean fleetStatusSyncFailed) { this.fleetStatusSyncFailed = fleetStatusSyncFailed; }
     public String getPendingFleetStatus() { return pendingFleetStatus; }
