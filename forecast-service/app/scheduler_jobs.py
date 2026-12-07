@@ -39,6 +39,7 @@ Partial-failure handling (key design):
 import logging
 import functools
 import uuid
+import threading
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Optional
@@ -150,9 +151,39 @@ def _leased_job(key_builder):
                 return {"status": "already_running", "job": key}
             if result.matched_count == 0 and result.upserted_id is None:
                 return {"status": "already_running", "job": key}
+            stop_heartbeat = threading.Event()
+            lease_lost = threading.Event()
+
+            def renew_lease():
+                while not stop_heartbeat.wait(60):
+                    try:
+                        renewed = get_db().forecast_job_leases.update_one(
+                            {"_id": key, "owner": owner},
+                            {"$set": {"expires_at": _now_ist() + timedelta(hours=4)}},
+                        )
+                        if renewed.matched_count != 1:
+                            lease_lost.set()
+                            log.error("Lease ownership lost for forecast job %s.", key)
+                            return
+                    except Exception:
+                        # Do not silently assume ownership after a failed renewal.
+                        lease_lost.set()
+                        log.exception("Could not renew forecast job lease %s.", key)
+                        return
+
+            heartbeat = threading.Thread(
+                target=renew_lease,
+                name="forecast-lease-" + str(key),
+                daemon=True,
+            )
+            heartbeat.start()
             try:
+                if lease_lost.is_set():
+                    return {"status": "lease_lost", "job": key}
                 return function(*args, **kwargs)
             finally:
+                stop_heartbeat.set()
+                heartbeat.join(timeout=5)
                 get_db().forecast_job_leases.delete_one({"_id": key, "owner": owner})
         return wrapped
     return decorate
