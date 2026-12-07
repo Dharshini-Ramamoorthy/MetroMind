@@ -91,20 +91,11 @@ public class ApproverServiceImpl implements ApproverService {
             task.setIdempotencyKey(resolvedKey);
         }
 
-        // Preserve historical tasks; supersede only still-PENDING tasks for the same target/type.
-        if (task.getTargetEntityId() != null && !task.getTargetEntityId().isBlank()) {
-            List<ApprovalTask> existingPending = taskRepository.findByTargetEntityIdAndRequestTypeAndStatus(
-                    task.getTargetEntityId(), task.getRequestType(), ApprovalStatus.PENDING);
-            if (existingPending != null && !existingPending.isEmpty()) {
-                LocalDateTime now = LocalDateTime.now(KOLKATA);
-                for (ApprovalTask pendingTask : existingPending) {
-                    pendingTask.setStatus(ApprovalStatus.CANCELLED);
-                    pendingTask.setCallbackStatus(CallbackStatus.NOT_REQUIRED);
-                    pendingTask.setUpdatedAt(now);
-                }
-                taskRepository.saveAll(existingPending);
-            }
-        }
+        // Load older pending tasks now, but do not cancel them until the replacement is safely saved.
+        List<ApprovalTask> existingPending = task.getTargetEntityId() != null && !task.getTargetEntityId().isBlank()
+                ? taskRepository.findByTargetEntityIdAndRequestTypeAndStatus(
+                        task.getTargetEntityId(), task.getRequestType(), ApprovalStatus.PENDING)
+                : Collections.emptyList();
 
         LocalDateTime now = LocalDateTime.now(KOLKATA);
         task.setStatus(ApprovalStatus.PENDING);
@@ -115,6 +106,14 @@ public class ApproverServiceImpl implements ApproverService {
 
         try {
             ApprovalTask saved = taskRepository.save(task);
+            if (existingPending != null && !existingPending.isEmpty()) {
+                for (ApprovalTask pendingTask : existingPending) {
+                    pendingTask.setStatus(ApprovalStatus.CANCELLED);
+                    pendingTask.setCallbackStatus(CallbackStatus.NOT_REQUIRED);
+                    pendingTask.setUpdatedAt(LocalDateTime.now(KOLKATA));
+                }
+                taskRepository.saveAll(existingPending);
+            }
             return mapToDTO(saved);
         } catch (DuplicateKeyException e) {
             if (resolvedKey != null) {
