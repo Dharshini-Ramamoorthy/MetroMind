@@ -604,6 +604,9 @@ public class FleetService {
         if (request == null || request.getTargetStatus() == null) {
             throw new InvalidRequestException("Target status is required for a fleet override request.");
         }
+        if (request.getReason() == null || request.getReason().isBlank()) {
+            throw new InvalidRequestException("A reason is required for a fleet override request.");
+        }
         TrainAsset train = resolveTrainByIdOrNumber(trainId);
         TrainStatus originalStatus = train.getStatus();
         TrainStatus targetStatus = request.getTargetStatus();
