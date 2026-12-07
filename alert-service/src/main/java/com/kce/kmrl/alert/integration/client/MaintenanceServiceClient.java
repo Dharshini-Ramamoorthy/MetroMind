@@ -2,6 +2,9 @@ package com.kce.kmrl.alert.integration.client;
 
 import com.kce.kmrl.alert.integration.dto.MaintenanceTicketDto;
 import com.kce.kmrl.alert.integration.dto.CreateMaintenanceTicketRequest;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
@@ -46,8 +49,13 @@ public class MaintenanceServiceClient {
     @CircuitBreaker(name = "maintenanceService", fallbackMethod = "fallbackCreateTicket")
     public MaintenanceTicketDto createTicket(CreateMaintenanceTicketRequest request) {
         String url = maintenanceServiceUrl + "/api/v1/maintenance/tickets";
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("X-User-Id", "alert-service");
+        headers.set("X-User-Role", "SYSTEM");
+        HttpEntity<CreateMaintenanceTicketRequest> entity = new HttpEntity<>(request, headers);
         ResponseEntity<MaintenanceTicketDto> response =
-                restTemplate.postForEntity(url, request, MaintenanceTicketDto.class);
+                restTemplate.postForEntity(url, entity, MaintenanceTicketDto.class);
         if (response.getBody() == null || response.getBody().getId() == null) {
             throw new IllegalStateException("Maintenance service returned no work-order id.");
         }
