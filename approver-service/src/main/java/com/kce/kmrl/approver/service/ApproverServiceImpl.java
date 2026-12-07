@@ -24,6 +24,9 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.web.client.RestClient;
 
 import java.time.LocalDateTime;
@@ -558,6 +561,46 @@ public class ApproverServiceImpl implements ApproverService {
             }
             return dto;
         }).collect(Collectors.toList());
+    }
+
+    @Override
+    public Page<ApprovalHistoryDTO> getApprovalHistory(
+            String approverRole, String approverUser, int page, int size) {
+        if (page < 0) {
+            throw new IllegalArgumentException("Page must be zero or greater.");
+        }
+        if (size < 1 || size > 200) {
+            throw new IllegalArgumentException("Page size must be between 1 and 200.");
+        }
+        Page<ApprovalHistory> historyPage = historyRepository.findAllByOrderByTimestampDesc(
+                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "timestamp")));
+        List<ApprovalHistory> history = historyPage.getContent();
+        Map<String, ApprovalTask> taskMap = loadTaskMapForHistory(history);
+        String role = normalizeRole(approverRole);
+        List<ApprovalHistoryDTO> visible = history.stream().filter(h -> {
+            ApprovalTask task = taskMap.get(h.getTaskId());
+            RequestType type = task != null ? task.getRequestType() : null;
+            if ("ADMIN".equals(role)) return type == RequestType.USER_REGISTRATION;
+            if ("SADA".equals(role) || "SYSTEM".equals(role)) return type != null && type != RequestType.USER_REGISTRATION;
+            if ("MDS".equals(role)) return type == RequestType.CERTIFICATE_OF_FITNESS || type == RequestType.MAINTENANCE_DEFECT;
+            if ("OC".equals(role)) return type == RequestType.SCHEDULE_PROPOSAL;
+            return false;
+        }).map(h -> {
+            ApprovalHistoryDTO dto = new ApprovalHistoryDTO();
+            dto.setId(h.getId());
+            dto.setTaskId(h.getTaskId());
+            dto.setApproverUsername(h.getApproverUsername());
+            dto.setDecision(h.getDecision());
+            dto.setComments(h.getComments());
+            dto.setTimestamp(h.getTimestamp());
+            ApprovalTask task = taskMap.get(h.getTaskId());
+            if (task != null) {
+                dto.setTitle(task.getTitle());
+                dto.setRequestType(task.getRequestType());
+            }
+            return dto;
+        }).toList();
+        return new org.springframework.data.domain.PageImpl<>(visible, historyPage.getPageable(), historyPage.getTotalElements());
     }
 
     private Map<String, ApprovalTask> loadTaskMapForHistory(List<ApprovalHistory> history) {
