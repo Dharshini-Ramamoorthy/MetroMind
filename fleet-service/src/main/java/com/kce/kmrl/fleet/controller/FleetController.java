@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.HashMap;
@@ -89,7 +90,8 @@ public class FleetController {
     @PostMapping("/{trainId}/override")
     public ResponseEntity<Map<String, Object>> requestOverride(
             @PathVariable String trainId,
-            @Valid @RequestBody FleetOverrideRequest request) {
-        return ResponseEntity.ok(service.requestOverride(trainId, request));
+            @Valid @RequestBody FleetOverrideRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+        return ResponseEntity.ok(service.requestOverride(trainId, request, idempotencyKey));
     }
 }
