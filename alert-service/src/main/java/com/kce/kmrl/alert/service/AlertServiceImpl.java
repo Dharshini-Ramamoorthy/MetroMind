@@ -175,7 +175,8 @@ public class AlertServiceImpl implements AlertService {
                 trainNumber,
                 "Automatic maintenance dispatch for alert " + alert.getId() + ": " + alert.getTitle(),
                 repairType,
-                operatorUserId
+                operatorUserId,
+                "ALERT_DISPATCH:" + alert.getId()
         );
 
         MaintenanceTicketDto ticket = maintenanceClient.createTicket(request);
