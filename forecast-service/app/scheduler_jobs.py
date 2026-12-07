@@ -37,9 +37,12 @@ Partial-failure handling (key design):
 """
 
 import logging
+import functools
+import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Optional
+from pymongo.errors import DuplicateKeyError
 
 from app.timetable_generator import generate_daily_trip_proposals, TripProposal
 from app.schedule_client import submit_proposal
@@ -120,6 +123,41 @@ def _already_complete(service_date: str, batch_tag: str) -> bool:
     return batch is not None and batch.get("status") == BATCH_STATUS_COMPLETE
 
 
+def _leased_job(key_builder):
+    """Prevent duplicate job execution across multiple forecast-service instances."""
+    def decorate(function):
+        @functools.wraps(function)
+        def wrapped(*args, **kwargs):
+            key = key_builder(*args, **kwargs)
+            owner = str(uuid.uuid4())
+            now = _now_ist()
+            lease_filter = {
+                "_id": key,
+                "$or": [
+                    {"expires_at": {"$lte": now}},
+                    {"owner": owner},
+                    {"expires_at": {"$exists": False}},
+                ],
+            }
+            try:
+                result = get_db().forecast_job_leases.update_one(
+                    lease_filter,
+                    {"$set": {"owner": owner, "expires_at": now + timedelta(hours=4)}},
+                    upsert=True,
+                )
+            except DuplicateKeyError:
+                log.info("Skipping %s because another instance owns lease %s.", function.__name__, key)
+                return {"status": "already_running", "job": key}
+            if result.matched_count == 0 and result.upserted_id is None:
+                return {"status": "already_running", "job": key}
+            try:
+                return function(*args, **kwargs)
+            finally:
+                get_db().forecast_job_leases.delete_one({"_id": key, "owner": owner})
+        return wrapped
+    return decorate
+
+
 # ---------------------------------------------------------------------------
 # Shared submission loop (nightly + reforecast share the same logic)
 # ---------------------------------------------------------------------------
@@ -160,6 +198,7 @@ def _submit_trips(trips: list, service_date: str, source: str,
 # Public entry points
 # ---------------------------------------------------------------------------
 
+@_leased_job(lambda *args, **kwargs: "nightly:" + (_now_ist().date() + timedelta(days=2)).isoformat())
 def generate_nightly_schedule(weather: str = "Clear", is_holiday: bool = False,
                                special_event: bool = False, force: bool = False) -> dict:
     """
