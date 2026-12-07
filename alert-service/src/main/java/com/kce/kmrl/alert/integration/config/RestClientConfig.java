@@ -22,8 +22,12 @@ public class RestClientConfig {
             @Value("${alert.security.gateway-secret:}") String gatewaySecret) {
 
         ClientHttpRequestInterceptor identityInterceptor = (request, body, execution) -> {
-            request.getHeaders().add("X-User-Id", callerUserId);
-            request.getHeaders().set("X-User-Role", callerRole);
+            if (!request.getHeaders().containsKey("X-User-Id")) {
+                request.getHeaders().set("X-User-Id", callerUserId);
+            }
+            if (!request.getHeaders().containsKey("X-User-Role")) {
+                request.getHeaders().set("X-User-Role", callerRole);
+            }
             if (gatewaySecret != null && !gatewaySecret.isBlank()) {
                 request.getHeaders().set("X-Gateway-Secret", gatewaySecret);
             }
