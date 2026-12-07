@@ -188,8 +188,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             return null;
         }
         boolean sameRequest = existing.getRepairType() == request.getRepairType()
-                && Objects.equals(existing.getDescription(), request.getDescription())
-                && Objects.equals(existing.getCreatedBy(), request.getCreatedBy());
+                && Objects.equals(existing.getDescription(), request.getDescription());
         if (!sameRequest) {
             throw new InvalidRequestException(
                     "Idempotency key was already used for a different maintenance ticket request.");
@@ -293,6 +292,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         m.setRepairType(request.getRepairType());
         m.setStatus(MaintenanceStatus.OPEN);
         m.setCreatedBy(request.getCreatedBy());
+        m.setCreationIdempotencyKey(request.getIdempotencyKey());
         m.setCreatedAt(Instant.now());
         m.setTrainPulled(false);
         m.setWithdrawalStatus(TrainWithdrawalStatus.WITHDRAWAL_PENDING);
