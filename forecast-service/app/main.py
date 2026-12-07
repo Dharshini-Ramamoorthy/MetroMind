@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.predict import (
     STATIONS, DIRECTIONS, WEATHER_OPTIONS,
@@ -108,7 +108,7 @@ class ActualRidershipRecord(BaseModel):
     weather: str
     is_holiday: bool = False
     special_event: bool = False
-    passenger_count: int
+    passenger_count: int = Field(ge=0)
 
 class ActualsSubmitResponse(BaseModel):
     id: str
@@ -140,6 +140,14 @@ def submit_actual_ridership(record: ActualRidershipRecord):
         raise HTTPException(status_code=400, detail=f"direction must be one of {DIRECTIONS}")
     if record.weather not in WEATHER_OPTIONS:
         raise HTTPException(status_code=400, detail=f"weather must be one of {WEATHER_OPTIONS}")
+    try:
+        observed_at = datetime.fromisoformat(record.timestamp.strip().replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        raise HTTPException(status_code=400, detail="timestamp must be a valid ISO 8601 date-time")
+    observed_at = _to_kolkata_time(observed_at)
+    if observed_at > datetime.now(KOLKATA_TZ):
+        raise HTTPException(status_code=400, detail="Actual ridership timestamp cannot be in the future")
+    record.timestamp = observed_at.isoformat()
 
     inserted_id = insert_actual(record.model_dump())
     total = count_actuals()
