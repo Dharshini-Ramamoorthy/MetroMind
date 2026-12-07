@@ -530,7 +530,8 @@ public class ApproverServiceImpl implements ApproverService {
     @Override
     public List<ApprovalHistoryDTO> getApprovalHistory(String approverRole, String approverUser) {
         String role = normalizeRole(approverRole);
-        List<ApprovalHistory> allHistory = historyRepository.findAll();
+        List<ApprovalHistory> allHistory = historyRepository.findAllByOrderByTimestampDesc(
+                PageRequest.of(0, 500, Sort.by(Sort.Direction.DESC, "timestamp"))).getContent();
         Map<String, ApprovalTask> taskMap = loadTaskMapForHistory(allHistory);
 
         return allHistory.stream().filter(h -> {
