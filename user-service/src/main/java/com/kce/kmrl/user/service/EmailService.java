@@ -51,6 +51,7 @@ public class EmailService {
     private void sendResetPasswordEmailFallback(String toEmail, String resetUrl, Throwable t) {
         log.error("Reset-password email to {} could not be sent (mail service unavailable/circuit open): {}: {}",
                 toEmail, t.getClass().getName(), t.getMessage(), t);
+        throw new IllegalStateException("Reset-password email could not be delivered.", t);
     }
 
     @Retry(name = "emailService")
@@ -79,6 +80,7 @@ public class EmailService {
     private void sendRegistrationSubmittedEmailFallback(String toEmail, String username, Throwable t) {
         log.error("Registration-submitted email to {} could not be sent (mail service unavailable/circuit open): {}: {}",
                 toEmail, t.getClass().getName(), t.getMessage(), t);
+        throw new IllegalStateException("Registration-submitted email could not be delivered.", t);
     }
 
     @Retry(name = "emailService")
@@ -111,6 +113,7 @@ public class EmailService {
     private void sendRegistrationApprovedEmailFallback(String toEmail, String username, String loginUrl, Throwable t) {
         log.error("Registration-approved email to {} could not be sent (mail service unavailable/circuit open): {}: {}",
                 toEmail, t.getClass().getName(), t.getMessage(), t);
+        throw new IllegalStateException("Registration-approved email could not be delivered.", t);
     }
 
     @Retry(name = "emailService")
@@ -144,5 +147,6 @@ public class EmailService {
     private void sendRegistrationRejectedEmailFallback(String toEmail, String username, String reason, Throwable t) {
         log.error("Registration-rejected email to {} could not be sent (mail service unavailable/circuit open): {}: {}",
                 toEmail, t.getClass().getName(), t.getMessage(), t);
+        throw new IllegalStateException("Registration-rejected email could not be delivered.", t);
     }
 }
