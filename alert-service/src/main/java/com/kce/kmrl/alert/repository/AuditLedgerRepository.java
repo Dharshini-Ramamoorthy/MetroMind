@@ -14,4 +14,5 @@ public interface AuditLedgerRepository extends MongoRepository<AuditLedgerEntry,
     List<AuditLedgerEntry> findAllByOrderByResolvedAtDesc();
 
     Page<AuditLedgerEntry> findAllByOrderByResolvedAtDesc(Pageable pageable);
+    List<AuditLedgerEntry> findByAction(String action);
 }
