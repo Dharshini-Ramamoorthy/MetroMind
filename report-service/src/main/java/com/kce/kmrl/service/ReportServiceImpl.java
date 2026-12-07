@@ -135,9 +135,22 @@ public class ReportServiceImpl implements ReportService {
         Report report = repository.findById(id)
             .orElseThrow(() -> new ReportNotFoundException(id));
 
-        if (request.getStatus() != null) {
+        if (request == null || request.getStatus() == null || request.getStatus().isBlank()) {
+            throw new IllegalArgumentException("A target report status is required.");
+        }
 
-            report.setStatus(ReportStatus.fromString(request.getStatus()));
+        ReportStatus current = report.getStatus();
+        ReportStatus target = ReportStatus.fromString(request.getStatus());
+        if (current != target) {
+            boolean allowed = (current == ReportStatus.PROCESSING
+                            && (target == ReportStatus.FINAL || target == ReportStatus.FAILED))
+                    || (current == ReportStatus.FINAL && target == ReportStatus.ARCHIVED);
+            if (!allowed) {
+                throw new IllegalArgumentException(
+                        "Invalid report status transition: " + current + " -> " + target
+                                + ". Allowed transitions are PROCESSING -> FINAL/FAILED and FINAL -> ARCHIVED.");
+            }
+            report.setStatus(target);
         }
 
         Report updated = repository.save(report);
