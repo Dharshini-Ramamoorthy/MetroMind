@@ -57,9 +57,10 @@ services:
     ports:
       - "8761:8761"
     environment:
+      SPRING_PROFILES_ACTIVE: prod
       SERVER_PORT: 8761
-      EUREKA_USER: ${EUREKA_USER:-eureka}
-      EUREKA_PASSWORD: ${EUREKA_PASSWORD:-eureka123}
+      EUREKA_USER: ${EUREKA_USER:?Set EUREKA_USER in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}
       EUREKA_CLIENT_REGISTER_WITH_EUREKA: "false"
       EUREKA_CLIENT_FETCH_REGISTRY: "false"
       EUREKA_INSTANCE_HOSTNAME: eureka-server
@@ -84,13 +85,14 @@ services:
     ports:
       - "8080:8080"
     environment:
+      SPRING_PROFILES_ACTIVE: prod
       SERVER_PORT: 8080
-      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FORECAST_SERVICE_URL: http://forecast-service:8002
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
-      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      JWT_SECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250655368566D5971}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -113,16 +115,16 @@ services:
       SPRING_DATASOURCE_URL: jdbc:oracle:thin:@oracle-db:1521/FREEPDB1
       SPRING_DATASOURCE_USERNAME: ${ORACLE_USER:-system}
       SPRING_DATASOURCE_PASSWORD: ${ORACLE_PASSWORD:-admin}
-      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       APPROVER_SERVICE_URL: http://approver-service:8088
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
-      JWT_SECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250655368566D5971}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
       MAIL_USERNAME: ${MAIL_USERNAME:-}
       MAIL_PASSWORD: ${MAIL_PASSWORD:-}
-      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -142,13 +144,13 @@ services:
     environment:
       SERVER_PORT: 8085
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_fleet_db?authSource=admin
-      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       MAINTENANCE_SERVICE_URL: http://maintenance-service:8084
       SCHEDULE_SERVICE_URL: http://schedule-service:8086
       APPROVER_SERVICE_URL: http://approver-service:8088
-      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -168,11 +170,11 @@ services:
     environment:
       SERVER_PORT: 8084
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/maintenance_db?authSource=admin
-      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
-      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -192,13 +194,13 @@ services:
     environment:
       SERVER_PORT: 8086
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_schedule_db?authSource=admin
-      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
       MAINTENANCE_SERVICE_URL: http://maintenance-service:8084
       FORECAST_SERVICE_URL: http://forecast-service:8002
-      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -218,11 +220,11 @@ services:
     environment:
       SERVER_PORT: 8088
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_approver_db?authSource=admin
-      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
-      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      USER_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
+      USER_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -242,13 +244,13 @@ services:
     environment:
       SERVER_PORT: 8082
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/alert_db?authSource=admin
-      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
       SCHEDULE_SERVICE_URL: http://schedule-service:8086
       MAINTENANCE_SERVICE_URL: http://maintenance-service:8084
       APPROVER_SERVICE_URL: http://approver-service:8088
-      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -268,10 +270,10 @@ services:
     environment:
       SERVER_PORT: 8083
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/reports_db?authSource=admin
-      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:-eureka}:${EUREKA_PASSWORD:-eureka123}@eureka-server:8761/eureka/
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
-      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
-      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
+      INTERNAL_SERVICE_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
     depends_on:
       eureka-server:
         condition: service_healthy
@@ -294,7 +296,7 @@ services:
     environment:
       MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_forecast_db?authSource=admin
       SCHEDULE_SERVICE_URL: http://schedule-service:8086
-      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:-local-dev-secret-change-me}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
     depends_on:
       mongodb:
         condition: service_healthy
