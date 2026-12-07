@@ -214,7 +214,43 @@ public class ApproverServiceImpl implements ApproverService {
         history.setDecision(newStatus);
         history.setComments(decision.getComments());
         history.setTimestamp(now);
-        historyRepository.save(history);
+        try {
+            historyRepository.save(history);
+        } catch (RuntimeException historyFailure) {
+            // Do not leave a decision visible without its audit-history record.
+            // Revert only if this request still owns the exact claimed state.
+            try {
+                if (mongoTemplate != null) {
+                    Query claimedState = Query.query(Criteria.where("_id").is(taskId)
+                            .and("status").is(newStatus)
+                            .and("updatedAt").is(now));
+                    Update rollback = new Update()
+                            .set("status", ApprovalStatus.PENDING)
+                            .set("callbackStatus", CallbackStatus.PENDING)
+                            .set("callbackError", null)
+                            .set("updatedAt", LocalDateTime.now(KOLKATA));
+                    mongoTemplate.updateFirst(claimedState, rollback, ApprovalTask.class);
+                } else {
+                    synchronized (taskId.intern()) {
+                        ApprovalTask current = taskRepository.findById(taskId).orElse(null);
+                        if (current != null && current.getStatus() == newStatus
+                                && Objects.equals(current.getUpdatedAt(), now)) {
+                            current.setStatus(ApprovalStatus.PENDING);
+                            current.setCallbackStatus(CallbackStatus.PENDING);
+                            current.setCallbackError(null);
+                            current.setUpdatedAt(LocalDateTime.now(KOLKATA));
+                            taskRepository.save(current);
+                        }
+                    }
+                }
+            } catch (RuntimeException rollbackFailure) {
+                historyFailure.addSuppressed(rollbackFailure);
+                log.error("Failed to roll back approval decision after history persistence failure for task {}.",
+                        taskId, rollbackFailure);
+            }
+            throw new IllegalStateException(
+                    "Approval decision could not be recorded in history; the decision was not completed.", historyFailure);
+        }
 
         if (!hasCallback) {
             return mapToDTO(claimed);
