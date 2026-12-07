@@ -22,6 +22,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -320,6 +323,24 @@ public class FleetService {
                         entry.getId(), entry.getTrainNumber());
             }
         }
+        return entries;
+    }
+
+    public Page<AuditLedgerEntry> getAuditLedger(int page, int size) {
+        if (page < 0) {
+            throw new InvalidRequestException("Page must be zero or greater.");
+        }
+        if (size < 1 || size > 200) {
+            throw new InvalidRequestException("Page size must be between 1 and 200.");
+        }
+        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "timestamp"));
+        Page<AuditLedgerEntry> entries = ledgerRepository.findAllByOrderByTimestampDesc(pageable);
+        entries.getContent().forEach(entry -> {
+            if (entry.getPreviousHash() != null && !verifyAuditEntryHash(entry)) {
+                log.warn("Audit ledger integrity mismatch detected for entry {} (train={}).",
+                        entry.getId(), entry.getTrainNumber());
+            }
+        });
         return entries;
     }
 
