@@ -470,7 +470,20 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             }
             ticket = claimed;
         }
-        String storedFileName = storeCofDocument(document, ticketId);
+        String storedFileName;
+        try {
+            storedFileName = storeCofDocument(document, ticketId);
+        } catch (RuntimeException storageEx) {
+            ticket.setStatus(MaintenanceStatus.IN_PROGRESS);
+            try {
+                maintenanceRepository.save(ticket);
+            } catch (Exception restoreEx) {
+                storageEx.addSuppressed(restoreEx);
+            }
+            throw new IllegalStateException(
+                    "Certificate document could not be stored; the ticket was returned to IN_PROGRESS where possible.",
+                    storageEx);
+        }
         Maintenance saved;
         try {
             ticket.setStatus(MaintenanceStatus.PENDING_CLOSURE);
@@ -484,6 +497,17 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             saved = maintenanceRepository.save(ticket);
         } catch (Exception saveEx) {
             deleteCofFileQuietly(storedFileName);
+            ticket.setStatus(MaintenanceStatus.IN_PROGRESS);
+            ticket.setCofSubmittedBy(null);
+            ticket.setCofSubmittedAt(null);
+            ticket.setCofDocumentStoredFileName(null);
+            ticket.setCofDocumentOriginalFileName(null);
+            ticket.setApprovalIdempotencyKey(null);
+            try {
+                maintenanceRepository.save(ticket);
+            } catch (Exception restoreEx) {
+                saveEx.addSuppressed(restoreEx);
+            }
             throw saveEx;
         }
         String idempotencyKey = saved.getApprovalIdempotencyKey();
@@ -697,9 +721,10 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     public void deleteTicket(String ticketId) {
         Maintenance ticket = maintenanceRepository.findById(ticketId).orElseThrow(() -> new TicketNotFoundException(ticketId));
         MaintenanceStatus status = ticket.getStatus();
-        if (status == MaintenanceStatus.PENDING_CLOSURE || status == MaintenanceStatus.COMPLETED
-                || status == MaintenanceStatus.REJECTED || status == MaintenanceStatus.CANCELLED) {
-            throw new InvalidRequestException("Ticket " + ticketId + " cannot be deleted in state " + status + ". These are audit records.");
+        if (status != MaintenanceStatus.OPEN) {
+            throw new InvalidRequestException(
+                    "Ticket " + ticketId + " cannot be deleted in state " + status
+                            + ". Only an untouched OPEN ticket can be deleted; active and historical tickets must be retained.");
         }
         if (ticket.isTrainPulled()) {
             List<Maintenance> remaining = maintenanceRepository.findByTrainNumber(ticket.getTrainNumber());
