@@ -41,6 +41,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.*;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -132,6 +136,8 @@ public class MaintenanceServiceImpl implements MaintenanceService {
 
         String lockHolder = UUID.randomUUID().toString();
         acquireTrainCreationLock(trainNumber, lockHolder);
+        AtomicBoolean lockLost = new AtomicBoolean(false);
+        ScheduledExecutorService renewal = startTrainCreationLockRenewal(trainNumber, lockHolder, lockLost);
         try {
             List<Maintenance> existing = maintenanceRepository.findByTrainNumber(trainNumber);
             boolean hasUnresolved = existing.stream().anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
@@ -139,11 +145,15 @@ public class MaintenanceServiceImpl implements MaintenanceService {
                 throw new InvalidRequestException("Train " + trainNumber + " already has an unresolved maintenance ticket.");
             }
             verifyTrainExistsOnFleet(trainNumber);
+            if (lockLost.get()) {
+                throw new IllegalStateException("Maintenance ticket creation lock was lost; retry the request.");
+            }
             if (request.getRepairType() == RepairType.ROUTINE_CHECK) {
                 return createRoutineCheckTicket(request);
             }
             return createImmediateWithdrawalTicket(request);
         } finally {
+            renewal.shutdownNow();
             releaseTrainCreationLock(trainNumber, lockHolder);
         }
     }
@@ -167,6 +177,39 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         } catch (DuplicateKeyException e) {
             throw new InvalidRequestException("A maintenance ticket is already being created for train " + trainNumber + ". Please retry.");
         }
+    }
+
+    private ScheduledExecutorService startTrainCreationLockRenewal(
+            String trainNumber, String lockHolder, AtomicBoolean lockLost) {
+        if (mongoTemplate == null) {
+            return Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "maintenance-lock-renewal-disabled");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+        long intervalSeconds = Math.max(5L, creationLockTtlSeconds / 3L);
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "maintenance-lock-renewal-" + trainNumber);
+            thread.setDaemon(true);
+            return thread;
+        });
+        executor.scheduleAtFixedRate(() -> {
+            try {
+                Query query = Query.query(Criteria.where("trainNumber").is(trainNumber.toUpperCase(Locale.ROOT))
+                        .and("holderId").is(lockHolder));
+                Update update = new Update().set("expiresAt", Instant.now().plusSeconds(creationLockTtlSeconds));
+                if (mongoTemplate.updateFirst(query, update, TRAIN_CREATION_LOCK_COLLECTION).getMatchedCount() == 0) {
+                    lockLost.set(true);
+                    log.error("Maintenance ticket creation lock was lost for train {}.", trainNumber);
+                }
+            } catch (Exception e) {
+                lockLost.set(true);
+                log.error("Failed to renew maintenance ticket creation lock for train {}: {}",
+                        trainNumber, e.getMessage());
+            }
+        }, intervalSeconds, intervalSeconds, TimeUnit.SECONDS);
+        return executor;
     }
 
     private void releaseTrainCreationLock(String trainNumber, String lockHolder) {
