@@ -48,29 +48,22 @@ public class ApproverServiceImpl implements ApproverService {
     @Value("${user.internal-secret}")
     private String userServiceInternalSecret;
 
-    public ApproverServiceImpl(
-            ApprovalTaskRepository taskRepository,
-            ApprovalHistoryRepository historyRepository,
-            @LoadBalanced RestClient.Builder restClientBuilder,
-            @Value("${approver.security.gateway-secret}") String gatewaySecret) {
-        this(taskRepository, historyRepository, restClientBuilder, gatewaySecret, null);
-    }
-
     @Autowired
     public ApproverServiceImpl(
             ApprovalTaskRepository taskRepository,
             ApprovalHistoryRepository historyRepository,
             @LoadBalanced RestClient.Builder restClientBuilder,
-            @Value("${approver.security.gateway-secret:local-dev-secret-change-me}") String gatewaySecret,
+            @Value("${approver.security.gateway-secret}") String gatewaySecret,
             MongoTemplate mongoTemplate) {
+        if (gatewaySecret == null || gatewaySecret.isBlank()) {
+            throw new IllegalStateException("approver.security.gateway-secret must be configured.");
+        }
         this.taskRepository = taskRepository;
         this.historyRepository = historyRepository;
         this.mongoTemplate = mongoTemplate;
-        RestClient.Builder builder = restClientBuilder;
-        if (gatewaySecret != null && !gatewaySecret.isBlank()) {
-            builder = builder.defaultHeader("X-Gateway-Secret", gatewaySecret);
-        }
-        this.loadBalancedRestClient = builder.build();
+        this.loadBalancedRestClient = restClientBuilder
+                .defaultHeader("X-Gateway-Secret", gatewaySecret)
+                .build();
     }
 
     private String normalizeRole(String role) {
