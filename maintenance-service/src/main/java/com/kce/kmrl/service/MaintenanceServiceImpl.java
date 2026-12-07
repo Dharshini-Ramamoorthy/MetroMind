@@ -98,12 +98,12 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             @Value("${maintenance.cof.upload-dir:./cof-uploads}") String uploadDirPath,
             @Value("${maintenance.security.gateway-secret}") String gatewaySecret,
             MongoTemplate mongoTemplate) {
+        if (gatewaySecret == null || gatewaySecret.isBlank()) {
+            throw new IllegalStateException("maintenance.security.gateway-secret must be configured.");
+        }
         this.maintenanceRepository = maintenanceRepository;
         this.mongoTemplate = mongoTemplate;
-        RestClient.Builder builder = restClientBuilder;
-        if (gatewaySecret != null && !gatewaySecret.isBlank()) {
-            builder = builder.defaultHeader("X-Gateway-Secret", gatewaySecret);
-        }
+        RestClient.Builder builder = restClientBuilder.defaultHeader("X-Gateway-Secret", gatewaySecret);
         this.loadBalancedRestClient = builder.build();
         this.uploadDir = Paths.get(uploadDirPath).toAbsolutePath().normalize();
         try { Files.createDirectories(this.uploadDir); }
@@ -113,7 +113,10 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     @PostConstruct
     public void ensureLockIndexes() {
         if (mongoTemplate == null) {
-            return;
+            throw new IllegalStateException("MongoTemplate is required for distributed maintenance ticket creation locks.");
+        }
+        if (creationLockTtlSeconds < 15L) {
+            throw new IllegalStateException("maintenance.creation-lock.ttl-seconds must be at least 15.");
         }
         try {
             mongoTemplate.indexOps(TRAIN_CREATION_LOCK_COLLECTION)
@@ -132,7 +135,11 @@ public class MaintenanceServiceImpl implements MaintenanceService {
 
     @Override
     public MaintenanceResponse createTicket(CreateTicketRequest request) {
-        String trainNumber = request.getTrainNumber() != null ? request.getTrainNumber().trim() : "";
+        if (request == null || request.getTrainNumber() == null || request.getTrainNumber().isBlank()) {
+            throw new InvalidRequestException("Train number is required.");
+        }
+        String trainNumber = request.getTrainNumber().trim().toUpperCase(Locale.ROOT);
+        request.setTrainNumber(trainNumber);
 
         String lockHolder = UUID.randomUUID().toString();
         acquireTrainCreationLock(trainNumber, lockHolder);
@@ -160,7 +167,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
 
     private void acquireTrainCreationLock(String trainNumber, String lockHolder) {
         if (mongoTemplate == null) {
-            return;
+            throw new IllegalStateException("Cannot create maintenance tickets without the distributed lock store.");
         }
         String normalized = trainNumber.toUpperCase(Locale.ROOT);
         Instant now = Instant.now();
@@ -181,13 +188,6 @@ public class MaintenanceServiceImpl implements MaintenanceService {
 
     private ScheduledExecutorService startTrainCreationLockRenewal(
             String trainNumber, String lockHolder, AtomicBoolean lockLost) {
-        if (mongoTemplate == null) {
-            return Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread thread = new Thread(r, "maintenance-lock-renewal-disabled");
-                thread.setDaemon(true);
-                return thread;
-            });
-        }
         long intervalSeconds = Math.max(5L, creationLockTtlSeconds / 3L);
         ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "maintenance-lock-renewal-" + trainNumber);
