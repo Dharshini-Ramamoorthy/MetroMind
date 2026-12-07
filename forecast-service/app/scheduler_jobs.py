@@ -97,7 +97,7 @@ def _upsert_batch(service_date: str, batch_tag: str, source: str,
             "service_date":    service_date,
             "batch_tag":       batch_tag,
             "source":          source,
-            "submitted_at":    datetime.utcnow().isoformat(),
+            "submitted_at":    _now_ist().isoformat(),
             "status":          status,
             "trips_submitted": submitted,
             "trips_failed":    failed,
@@ -277,6 +277,7 @@ def generate_nightly_schedule(weather: str = "Clear", is_holiday: bool = False,
     }
 
 
+@_leased_job(lambda reason, *args, **kwargs: "reforecast:" + _now_ist().date().isoformat() + ":" + str(reason))
 def reforecast_midday(reason: str, weather: str = "Clear", incident: bool = False) -> dict:
     """
     Re-forecast from *now* to end of the operating day, for TODAY only.
