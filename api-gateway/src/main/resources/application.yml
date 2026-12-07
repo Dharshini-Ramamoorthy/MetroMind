@@ -1,6 +1,5 @@
 server:
   port: 8080
-
 spring:
   application:
     name: api-gateway
@@ -9,22 +8,12 @@ spring:
       globalcors:
         cors-configurations:
           '[/**]':
-            allowedOriginPatterns:
+            allowedOrigins:
               - "http://localhost:5173"
               - "http://localhost:3000"
-              - "http://localhost:80"
-              - "http://localhost"
               - "${FRONTEND_URL:http://localhost:5173}"
-              - "https://*.vercel.app"
-              - "https://*.netlify.app"
-            allowedMethods:
-              - GET
-              - POST
-              - PUT
-              - PATCH
-              - DELETE
-              - OPTIONS
-            allowedHeaders: "*"
+            allowedMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+            allowedHeaders: [Authorization, Content-Type, Accept, X-Requested-With]
             allowCredentials: true
       routes:
         - id: user-service
@@ -33,174 +22,102 @@ spring:
             - Path=/api/v1/auth/**,/api/v1/users/**
           filters:
             - name: CircuitBreaker
-              args:
-                name: userServiceCB
-                fallbackUri: forward:/fallback/user-service
-
+              args: {name: userServiceCB, fallbackUri: forward:/fallback/user-service}
         - id: fleet-service
           uri: lb://FLEET-SERVICE
           predicates:
             - Path=/api/v1/fleet/**,/api/v1/ledger/**
           filters:
             - name: CircuitBreaker
-              args:
-                name: fleetServiceCB
-                fallbackUri: forward:/fallback/fleet-service
-
+              args: {name: fleetServiceCB, fallbackUri: forward:/fallback/fleet-service}
         - id: schedule-service
           uri: lb://SCHEDULE-SERVICE
           predicates:
             - Path=/api/v1/schedule/**
           filters:
             - name: CircuitBreaker
-              args:
-                name: scheduleServiceCB
-                fallbackUri: forward:/fallback/schedule-service
-
+              args: {name: scheduleServiceCB, fallbackUri: forward:/fallback/schedule-service}
         - id: maintenance-service
           uri: lb://MAINTENANCE-SERVICE
           predicates:
             - Path=/api/v1/maintenance/**
           filters:
             - name: CircuitBreaker
-              args:
-                name: maintenanceServiceCB
-                fallbackUri: forward:/fallback/maintenance-service
-
+              args: {name: maintenanceServiceCB, fallbackUri: forward:/fallback/maintenance-service}
         - id: alert-service
           uri: lb://ALERT-SERVICE
           predicates:
             - Path=/api/v1/alerts/**
           filters:
             - name: CircuitBreaker
-              args:
-                name: alertServiceCB
-                fallbackUri: forward:/fallback/alert-service
-
+              args: {name: alertServiceCB, fallbackUri: forward:/fallback/alert-service}
         - id: report-service
           uri: lb://REPORT-SERVICE
           predicates:
             - Path=/api/v1/reports/**
           filters:
             - name: CircuitBreaker
-              args:
-                name: reportServiceCB
-                fallbackUri: forward:/fallback/report-service
-
+              args: {name: reportServiceCB, fallbackUri: forward:/fallback/report-service}
         - id: approver-service
           uri: lb://APPROVER-SERVICE
           predicates:
             - Path=/api/approver/**
           filters:
             - name: CircuitBreaker
-              args:
-                name: approverServiceCB
-                fallbackUri: forward:/fallback/approver-service
-
+              args: {name: approverServiceCB, fallbackUri: forward:/fallback/approver-service}
         - id: forecast-service
           uri: ${FORECAST_SERVICE_URL:http://localhost:8002}
           predicates:
             - Path=/api/v1/forecast/**
-
-
+          metadata:
+            connect-timeout: 3000
+            response-timeout: 10000
+          filters:
+            - name: CircuitBreaker
+              args: {name: forecastServiceCB, fallbackUri: forward:/fallback/forecast-service}
 eureka:
   client:
-    username: ${EUREKA_USER:eureka}
-    password: ${EUREKA_PASSWORD:eureka123}
+    username: ${EUREKA_USER}
+    password: ${EUREKA_PASSWORD}
     service-url:
-      defaultZone: http://${EUREKA_USER:eureka}:${EUREKA_PASSWORD:eureka123}@localhost:8761/eureka/
+      defaultZone: ${EUREKA_SERVER_URL:http://${EUREKA_USER}:${EUREKA_PASSWORD}@localhost:8761/eureka/}
     fetch-registry: true
     register-with-eureka: true
   instance:
     prefer-ip-address: true
-
 resilience4j:
   circuitbreaker:
     instances:
-      userServiceCB:
+      userServiceCB: &cb
         register-health-indicator: true
         sliding-window-size: 20
         minimum-number-of-calls: 10
         permitted-number-of-calls-in-half-open-state: 5
         wait-duration-in-open-state: 5s
         failure-rate-threshold: 80
-        slow-call-rate-threshold: 100
-        slow-call-duration-threshold: 15s
-      fleetServiceCB:
-        register-health-indicator: true
-        sliding-window-size: 20
-        minimum-number-of-calls: 10
-        permitted-number-of-calls-in-half-open-state: 5
-        wait-duration-in-open-state: 5s
-        failure-rate-threshold: 80
-        slow-call-rate-threshold: 100
-        slow-call-duration-threshold: 15s
-      scheduleServiceCB:
-        register-health-indicator: true
-        sliding-window-size: 20
-        minimum-number-of-calls: 10
-        permitted-number-of-calls-in-half-open-state: 5
-        wait-duration-in-open-state: 5s
-        failure-rate-threshold: 80
-        slow-call-rate-threshold: 100
-        slow-call-duration-threshold: 15s
-      maintenanceServiceCB:
-        register-health-indicator: true
-        sliding-window-size: 20
-        minimum-number-of-calls: 10
-        permitted-number-of-calls-in-half-open-state: 5
-        wait-duration-in-open-state: 5s
-        failure-rate-threshold: 80
-        slow-call-rate-threshold: 100
-        slow-call-duration-threshold: 15s
-      alertServiceCB:
-        register-health-indicator: true
-        sliding-window-size: 20
-        minimum-number-of-calls: 10
-        permitted-number-of-calls-in-half-open-state: 5
-        wait-duration-in-open-state: 5s
-        failure-rate-threshold: 80
-        slow-call-rate-threshold: 100
-        slow-call-duration-threshold: 15s
-      reportServiceCB:
-        register-health-indicator: true
-        sliding-window-size: 20
-        minimum-number-of-calls: 10
-        permitted-number-of-calls-in-half-open-state: 5
-        wait-duration-in-open-state: 5s
-        failure-rate-threshold: 80
-        slow-call-rate-threshold: 100
-        slow-call-duration-threshold: 15s
-      approverServiceCB:
-        register-health-indicator: true
-        sliding-window-size: 20
-        minimum-number-of-calls: 10
-        permitted-number-of-calls-in-half-open-state: 5
-        wait-duration-in-open-state: 5s
-        failure-rate-threshold: 80
-        slow-call-rate-threshold: 100
-        slow-call-duration-threshold: 15s
+      fleetServiceCB: *cb
+      scheduleServiceCB: *cb
+      maintenanceServiceCB: *cb
+      alertServiceCB: *cb
+      reportServiceCB: *cb
+      approverServiceCB: *cb
+      forecastServiceCB: *cb
   timelimiter:
     instances:
-      userServiceCB:
+      userServiceCB: &tl
         timeout-duration: 15s
-      fleetServiceCB:
-        timeout-duration: 15s
-      scheduleServiceCB:
-        timeout-duration: 15s
-      maintenanceServiceCB:
-        timeout-duration: 15s
-      alertServiceCB:
-        timeout-duration: 15s
-      reportServiceCB:
-        timeout-duration: 15s
-      approverServiceCB:
-        timeout-duration: 15s
-
-gateway.internal-secret: ${GATEWAY_INTERNAL_SECRET:local-dev-secret-change-me}
-
-jwt.secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250655368566D5971}
-
+      fleetServiceCB: *tl
+      scheduleServiceCB: *tl
+      maintenanceServiceCB: *tl
+      alertServiceCB: *tl
+      reportServiceCB: *tl
+      approverServiceCB: *tl
+      forecastServiceCB:
+        timeout-duration: 10s
+gateway:
+  internal-secret: ${GATEWAY_INTERNAL_SECRET}
+jwt:
+  secret: ${JWT_SECRET}
 management:
   endpoints:
     web:
@@ -208,13 +125,11 @@ management:
         include: health,info
   endpoint:
     health:
-      show-details: always
+      show-details: never
   health:
     circuitbreakers:
       enabled: true
-
 logging:
   level:
     org.springframework.cloud.gateway: INFO
     io.github.resilience4j: INFO
-
