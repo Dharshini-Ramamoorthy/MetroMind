@@ -45,14 +45,14 @@ public class ApproverServiceImpl implements ApproverService {
     private static final String SYSTEM_USER_ID = "approver-service";
     private static final String SYSTEM_USER_ROLE = "SYSTEM";
 
-    @Value("${user.internal-secret:local-dev-internal-secret-change-me}")
+    @Value("${user.internal-secret}")
     private String userServiceInternalSecret;
 
     public ApproverServiceImpl(
             ApprovalTaskRepository taskRepository,
             ApprovalHistoryRepository historyRepository,
             @LoadBalanced RestClient.Builder restClientBuilder,
-            @Value("${approver.security.gateway-secret:local-dev-secret-change-me}") String gatewaySecret) {
+            @Value("${approver.security.gateway-secret}") String gatewaySecret) {
         this(taskRepository, historyRepository, restClientBuilder, gatewaySecret, null);
     }
 
@@ -254,7 +254,10 @@ public class ApproverServiceImpl implements ApproverService {
                 .filter(h -> h.getDecision() == claimed.getStatus())
                 .map(ApprovalHistory::getComments)
                 .filter(Objects::nonNull)
-                .findFirst()
+                .max(Comparator.comparing(
+                        ApprovalHistory::getTimestamp,
+                        Comparator.nullsFirst(Comparator.naturalOrder())))
+                .map(ApprovalHistory::getComments)
                 .orElse("");
 
         return executeAndRecordCallback(claimed, claimed.getStatus(), latestComments);
