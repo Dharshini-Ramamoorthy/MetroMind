@@ -21,6 +21,8 @@ public class CreateTicketRequest {
     @NotBlank(message = "Created-by is required.")
     private String createdBy;
 
+    private String idempotencyKey;
+
     public String getTrainNumber() { return trainNumber; }
     public void setTrainNumber(String trainNumber) { this.trainNumber = trainNumber; }
     public String getDescription() { return description; }
@@ -31,4 +33,6 @@ public class CreateTicketRequest {
     public void setPlannedMaintenanceDate(LocalDate plannedMaintenanceDate) { this.plannedMaintenanceDate = plannedMaintenanceDate; }
     public String getCreatedBy() { return createdBy; }
     public void setCreatedBy(String createdBy) { this.createdBy = createdBy; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
 }
