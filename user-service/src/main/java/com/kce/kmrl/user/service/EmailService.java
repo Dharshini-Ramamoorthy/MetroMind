@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
+import org.springframework.web.util.HtmlUtils;
 
 @Service
 public class EmailService {
@@ -28,6 +29,7 @@ public class EmailService {
         helper.setTo(toEmail);
         helper.setSubject("Password Reset Request - MetroMind KMRL");
 
+        String safeResetUrl = HtmlUtils.htmlEscape(resetUrl);
         String htmlContent = """
             <div style="font-family: Arial, sans-serif; padding: 24px; color: #0F172A; max-width: 500px; border: 1px solid #E2E8F0; border-radius: 12px;">
                 <h2 style="color: #009688; margin-bottom: 8px;">MetroMind KMRL</h2>
@@ -40,7 +42,7 @@ public class EmailService {
                 </div>
                 <p style="font-size: 12px; color: #94A3B8;">If you did not request this, please ignore this email.</p>
             </div>
-            """.formatted(resetUrl);
+            """.formatted(safeResetUrl);
 
         helper.setText(htmlContent, true);
         mailSender.send(message);
@@ -68,7 +70,7 @@ public class EmailService {
                 <p style="font-size: 14px; color: #64748B;">You will receive another email once an administrator reviews and approves your account.</p>
                 <p style="font-size: 12px; color: #94A3B8;">If you did not request this account, please contact your KMRL administrator.</p>
             </div>
-            """.formatted(username);
+            """.formatted(HtmlUtils.htmlEscape(username));
 
         helper.setText(htmlContent, true);
         mailSender.send(message);
@@ -100,7 +102,7 @@ public class EmailService {
                 </div>
                 <p style="font-size: 12px; color: #94A3B8;">If you didn't request this account, please contact your KMRL administrator.</p>
             </div>
-            """.formatted(username, loginUrl);
+            """.formatted(HtmlUtils.htmlEscape(username), HtmlUtils.htmlEscape(loginUrl));
 
         helper.setText(htmlContent, true);
         mailSender.send(message);
@@ -120,9 +122,7 @@ public class EmailService {
         helper.setTo(toEmail);
         helper.setSubject("Your MetroMind KMRL Registration Was Not Approved");
 
-        String safeReason = reason != null
-            ? reason.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            : null;
+        String safeReason = reason != null ? HtmlUtils.htmlEscape(reason) : null;
         String reasonBlock = (safeReason != null && !safeReason.isBlank())
             ? "<p style=\"font-size: 14px; color: #334155;\"><strong>Reason:</strong> " + safeReason + "</p>"
             : "";
@@ -135,7 +135,7 @@ public class EmailService {
                 %s
                 <p style="font-size: 12px; color: #94A3B8;">If you believe this was a mistake, please contact your KMRL administrator, or submit a new registration request with corrected details.</p>
             </div>
-            """.formatted(username, reasonBlock);
+            """.formatted(HtmlUtils.htmlEscape(username), reasonBlock);
 
         helper.setText(htmlContent, true);
         mailSender.send(message);
