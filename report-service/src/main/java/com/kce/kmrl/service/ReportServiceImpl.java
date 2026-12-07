@@ -78,13 +78,22 @@ public class ReportServiceImpl implements ReportService {
 
         Report saved = repository.save(report);
 
-        byte[] pdf = pdfGenerator.generate(saved, live);
-        saved.setPdfContent(pdf);
-        saved.setFileSize(formatFileSize(pdf.length));
-        saved.setStatus(ReportStatus.FINAL);
-
-        Report finalSaved = repository.save(saved);
-        return toResponse(finalSaved);
+        try {
+            byte[] pdf = pdfGenerator.generate(saved, live);
+            saved.setPdfContent(pdf);
+            saved.setFileSize(formatFileSize(pdf.length));
+            saved.setStatus(ReportStatus.FINAL);
+            Report finalSaved = repository.save(saved);
+            return toResponse(finalSaved);
+        } catch (RuntimeException generationException) {
+            saved.setStatus(ReportStatus.FAILED);
+            try {
+                repository.save(saved);
+            } catch (Exception statusSaveException) {
+                generationException.addSuppressed(statusSaveException);
+            }
+            throw generationException;
+        }
     }
 
     @Override
