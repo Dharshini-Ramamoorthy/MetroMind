@@ -423,6 +423,24 @@ public class FleetService {
             throw new InvalidRequestException("routeName is required.");
         }
         TrainAsset train = getTrainById(trainId);
+        if (train.getStatus() != TrainStatus.STANDBY) {
+            throw new InvalidRequestException(
+                    "Only a STANDBY train can be assigned to a new duty. Current status: " + train.getStatus());
+        }
+        MaintenanceCheckResult maintenanceResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
+        if (maintenanceResult == null || !maintenanceResult.isAvailable()) {
+            throw new DependentServiceUnavailableException(
+                    "Maintenance service is unavailable; train duty cannot be assigned safely.");
+        }
+        if (matchesAnyIdentifier(train, maintenanceResult.getActiveTrainIds())) {
+            throw new InvalidRequestException(
+                    "Train " + train.getId() + " has an active maintenance ticket and cannot be assigned.");
+        }
+        if (train.getAssignedTripCode() != null && !train.getAssignedTripCode().isBlank()
+                && !train.getAssignedTripCode().equalsIgnoreCase(tripCode.trim())) {
+            throw new InvalidRequestException(
+                    "Train " + train.getId() + " is already assigned to trip " + train.getAssignedTripCode() + ".");
+        }
         train.setAssignedTripCode(tripCode.trim());
         train.setAssignedRoute(routeName.trim());
         return trainRepository.save(train);
