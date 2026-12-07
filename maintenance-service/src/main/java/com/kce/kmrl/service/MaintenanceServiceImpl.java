@@ -146,7 +146,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         AtomicBoolean lockLost = new AtomicBoolean(false);
         ScheduledExecutorService renewal = startTrainCreationLockRenewal(trainNumber, lockHolder, lockLost);
         try {
-            List<Maintenance> existing = maintenanceRepository.findByTrainNumber(trainNumber);
+            List<Maintenance> existing = maintenanceRepository.findByTrainNumberIgnoreCase(trainNumber);
             boolean hasUnresolved = existing.stream().anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
             if (hasUnresolved) {
                 throw new InvalidRequestException("Train " + trainNumber + " already has an unresolved maintenance ticket.");
@@ -772,7 +772,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
                             + ". Only an untouched OPEN ticket can be deleted; active and historical tickets must be retained.");
         }
         if (ticket.isTrainPulled()) {
-            List<Maintenance> remaining = maintenanceRepository.findByTrainNumber(ticket.getTrainNumber());
+            List<Maintenance> remaining = maintenanceRepository.findByTrainNumberIgnoreCase(ticket.getTrainNumber());
             boolean hasOtherUnresolved = remaining.stream()
                     .filter(m -> !Objects.equals(m.getId(), ticketId))
                     .anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
@@ -825,7 +825,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
 
     private Maintenance syncFleetTrainStatus(Maintenance ticket, String targetStatus) {
         if ("STANDBY".equalsIgnoreCase(targetStatus)) {
-            List<Maintenance> allForTrain = maintenanceRepository.findByTrainNumber(ticket.getTrainNumber());
+            List<Maintenance> allForTrain = maintenanceRepository.findByTrainNumberIgnoreCase(ticket.getTrainNumber());
             boolean hasOtherUnresolved = allForTrain.stream()
                     .filter(m -> !Objects.equals(m.getId(), ticket.getId()))
                     .anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
