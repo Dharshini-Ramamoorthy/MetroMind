@@ -16,6 +16,9 @@ import com.kce.kmrl.alert.integration.dto.MaintenanceTicketDto;
 import com.kce.kmrl.alert.repository.AlertRepository;
 import com.kce.kmrl.alert.repository.AuditLedgerRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -230,6 +233,19 @@ public class AlertServiceImpl implements AlertService {
         return ledgerRepository.findAllByOrderByResolvedAtDesc().stream()
                 .map(LedgerEntryResponse::from)
                 .toList();
+    }
+
+    @Override
+    public Page<LedgerEntryResponse> getLedger(int page, int size) {
+        if (page < 0) {
+            throw new IllegalArgumentException("Page must be zero or greater.");
+        }
+        if (size < 1 || size > 200) {
+            throw new IllegalArgumentException("Page size must be between 1 and 200.");
+        }
+        return ledgerRepository.findAllByOrderByResolvedAtDesc(
+                        PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "resolvedAt")))
+                .map(LedgerEntryResponse::from);
     }
 
     @Override
