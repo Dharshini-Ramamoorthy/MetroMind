@@ -5,6 +5,7 @@ import com.kce.kmrl.alert.dto.AlertSummaryResponse;
 import com.kce.kmrl.alert.dto.LedgerEntryResponse;
 
 import java.util.List;
+import org.springframework.data.domain.Page;
 
 public interface AlertService {
 
@@ -19,6 +20,8 @@ public interface AlertService {
     AlertResponse dispatchAlert(String alertId, String operatorUserId, String operatorRole);
 
     List<LedgerEntryResponse> getLedger();
+
+    Page<LedgerEntryResponse> getLedger(int page, int size);
 
     AlertSummaryResponse getSummary(String callerRole, String callerUserId);
 }
