@@ -173,6 +173,8 @@ services:
     restart: unless-stopped
     ports:
       - "8084:8084"
+    volumes:
+      - maintenance_uploads:/app/cof-uploads
     environment:
       SERVER_PORT: 8084
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/maintenance_db?authSource=admin
@@ -347,4 +349,6 @@ volumes:
   mongo_data:
     driver: local
   oracle_data:
+    driver: local
+  maintenance_uploads:
     driver: local
