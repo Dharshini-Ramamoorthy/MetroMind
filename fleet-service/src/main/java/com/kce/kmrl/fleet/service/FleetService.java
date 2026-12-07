@@ -386,16 +386,28 @@ public class FleetService {
         }
         if (oldStatus == TrainStatus.IN_MAINTENANCE && newStatus == TrainStatus.STANDBY) {
             MaintenanceCheckResult maintResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
-            if (maintResult.isAvailable() && matchesAnyIdentifier(train, maintResult.getActiveTrainIds())) {
+            if (maintResult == null || !maintResult.isAvailable()) {
+                throw new DependentServiceUnavailableException(
+                        "Maintenance service is unavailable; the train cannot be released from maintenance safely.");
+            }
+            if (matchesAnyIdentifier(train, maintResult.getActiveTrainIds())) {
                 throw new InvalidRequestException(
                         "Cannot release train " + train.getId() + " to STANDBY while an active maintenance ticket exists.");
             }
         }
         if (oldStatus == TrainStatus.IN_SERVICE && newStatus == TrainStatus.STANDBY) {
             ScheduleServiceClient.ScheduleCheckResult schedResult = scheduleServiceClient.findInProgressTrainIdsResult();
-            if (schedResult != null && schedResult.isAvailable() && schedResult.getTrainIds() != null) {
+            if (schedResult == null || !schedResult.isAvailable()) {
+                throw new DependentServiceUnavailableException(
+                        "Schedule service is unavailable; the train cannot be released to STANDBY safely.");
+            }
+            if (schedResult.getTrainIds() != null) {
                 String idNorm = normalizeId(train.getId());
-                if (schedResult.getTrainIds().contains(idNorm)) {
+                String numberNorm = normalizeId(train.getTrainNumber());
+                boolean hasActiveTrip = schedResult.getTrainIds().stream()
+                        .map(this::normalizeId)
+                        .anyMatch(id -> id.equals(idNorm) || id.equals(numberNorm));
+                if (hasActiveTrip) {
                     throw new InvalidRequestException(
                             "Cannot move train " + train.getId() + " to STANDBY while Schedule Service reports an active or delayed trip.");
                 }
