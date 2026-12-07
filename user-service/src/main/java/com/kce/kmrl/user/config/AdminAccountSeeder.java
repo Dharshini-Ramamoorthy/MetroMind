@@ -27,7 +27,7 @@ public class AdminAccountSeeder implements CommandLineRunner {
     @Value("${app.admin.email:admin@kmrl.co.in}")
     private String adminEmail;
 
-    @Value("${app.admin.password:ChangeMe123!}")
+    @Value("${app.admin.password}")
     private String adminPassword;
 
     public AdminAccountSeeder(UserRepository userRepository, PasswordEncoder passwordEncoder) {
@@ -48,11 +48,13 @@ public class AdminAccountSeeder implements CommandLineRunner {
         }
 
         if (existingUser.isPresent()) {
-            User admin = existingUser.get();
-            admin.setRole(ERole.ADMIN);
-            userRepository.save(admin);
-            log.info("Updated existing user '{}' to ADMIN role.", admin.getUsername());
+            throw new IllegalStateException(
+                    "Admin bootstrap username/email already belongs to a non-admin account. "
+                            + "Set unique ADMIN_USERNAME and ADMIN_EMAIL values; the seeder will not elevate an existing user.");
         } else {
+            if (adminPassword == null || adminPassword.isBlank()) {
+                throw new IllegalStateException("ADMIN_PASSWORD must be configured before creating the initial administrator.");
+            }
             User admin = new User();
             admin.setUsername(adminUsername);
             admin.setEmail(adminEmail);
