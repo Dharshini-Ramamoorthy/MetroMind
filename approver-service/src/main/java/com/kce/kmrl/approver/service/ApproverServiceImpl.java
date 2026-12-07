@@ -573,35 +573,51 @@ public class ApproverServiceImpl implements ApproverService {
         if (size < 1 || size > 200) {
             throw new IllegalArgumentException("Page size must be between 1 and 200.");
         }
-        Page<ApprovalHistory> historyPage = historyRepository.findAllByOrderByTimestampDesc(
-                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "timestamp")));
-        List<ApprovalHistory> history = historyPage.getContent();
-        Map<String, ApprovalTask> taskMap = loadTaskMapForHistory(history);
         String role = normalizeRole(approverRole);
-        List<ApprovalHistoryDTO> visible = history.stream().filter(h -> {
-            ApprovalTask task = taskMap.get(h.getTaskId());
-            RequestType type = task != null ? task.getRequestType() : null;
-            if ("ADMIN".equals(role)) return type == RequestType.USER_REGISTRATION;
-            if ("SADA".equals(role) || "SYSTEM".equals(role)) return type != null && type != RequestType.USER_REGISTRATION;
-            if ("MDS".equals(role)) return type == RequestType.CERTIFICATE_OF_FITNESS || type == RequestType.MAINTENANCE_DEFECT;
-            if ("OC".equals(role)) return type == RequestType.SCHEDULE_PROPOSAL;
-            return false;
-        }).map(h -> {
-            ApprovalHistoryDTO dto = new ApprovalHistoryDTO();
-            dto.setId(h.getId());
-            dto.setTaskId(h.getTaskId());
-            dto.setApproverUsername(h.getApproverUsername());
-            dto.setDecision(h.getDecision());
-            dto.setComments(h.getComments());
-            dto.setTimestamp(h.getTimestamp());
-            ApprovalTask task = taskMap.get(h.getTaskId());
-            if (task != null) {
-                dto.setTitle(task.getTitle());
-                dto.setRequestType(task.getRequestType());
+        PageRequest pageable = PageRequest.of(page, size, Sort.by(
+                Sort.Order.desc("timestamp"), Sort.Order.desc("id")));
+        int scanSize = Math.max(500, size);
+        long visibleBeforePage = (long) page * size;
+        List<ApprovalHistoryDTO> pageContent = new ArrayList<>(size);
+        long visibleTotal = 0;
+        int scanPage = 0;
+        Page<ApprovalHistory> batch;
+        do {
+            batch = historyRepository.findAllByOrderByTimestampDesc(
+                    PageRequest.of(scanPage++, scanSize, Sort.by(
+                            Sort.Order.desc("timestamp"), Sort.Order.desc("id"))));
+            List<ApprovalHistory> history = batch.getContent();
+            Map<String, ApprovalTask> taskMap = loadTaskMapForHistory(history);
+            for (ApprovalHistory item : history) {
+                ApprovalTask task = taskMap.get(item.getTaskId());
+                RequestType type = task != null ? task.getRequestType() : null;
+                boolean allowed = switch (role) {
+                    case "ADMIN" -> type == RequestType.USER_REGISTRATION;
+                    case "SADA", "SYSTEM" -> type != null && type != RequestType.USER_REGISTRATION;
+                    case "MDS" -> type == RequestType.CERTIFICATE_OF_FITNESS
+                            || type == RequestType.MAINTENANCE_DEFECT;
+                    case "OC" -> type == RequestType.SCHEDULE_PROPOSAL;
+                    default -> false;
+                };
+                if (!allowed) {
+                    continue;
+                }
+                if (visibleTotal >= visibleBeforePage && pageContent.size() < size) {
+                    ApprovalHistoryDTO dto = new ApprovalHistoryDTO();
+                    dto.setId(item.getId());
+                    dto.setTaskId(item.getTaskId());
+                    dto.setApproverUsername(item.getApproverUsername());
+                    dto.setDecision(item.getDecision());
+                    dto.setComments(item.getComments());
+                    dto.setTimestamp(item.getTimestamp());
+                    dto.setTitle(task.getTitle());
+                    dto.setRequestType(type);
+                    pageContent.add(dto);
+                }
+                visibleTotal++;
             }
-            return dto;
-        }).toList();
-        return new org.springframework.data.domain.PageImpl<>(visible, historyPage.getPageable(), historyPage.getTotalElements());
+        } while (batch.hasNext());
+        return new org.springframework.data.domain.PageImpl<>(pageContent, pageable, visibleTotal);
     }
 
     private Map<String, ApprovalTask> loadTaskMapForHistory(List<ApprovalHistory> history) {
