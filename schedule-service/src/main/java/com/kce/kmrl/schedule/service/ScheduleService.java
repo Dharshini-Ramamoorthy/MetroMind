@@ -875,9 +875,29 @@ public class ScheduleService {
             String routeName = hasText(request.getRouteName()) ? request.getRouteName().trim() : ROUTE_A;
 
             List<ScheduleTrip> dayTrips = tripRepository.findByServiceDate(serviceDate);
+            String requestedTripCode = request.getTripCode().trim();
+            Optional<ScheduleTrip> existingProposal = dayTrips.stream()
+                    .filter(existing -> existing.getTripCode() != null
+                            && existing.getTripCode().equalsIgnoreCase(requestedTripCode))
+                    .findFirst();
+            if (existingProposal.isPresent()) {
+                ScheduleTrip existing = existingProposal.get();
+                boolean sameProposal = Objects.equals(existing.getRouteName(), routeName)
+                        && Objects.equals(existing.getStartMinutes(), startMinutes)
+                        && Objects.equals(existing.getEndMinutes(), endMinutes);
+                if (sameProposal) {
+                    log.info("Returning existing proposal {} for duplicate submission of trip code {} on {}.",
+                            existing.getId(), requestedTripCode, serviceDate);
+                    return existing;
+                }
+                throw new IllegalArgumentException(
+                        "Trip code " + requestedTripCode + " already exists for service date " + serviceDate
+                                + " with different trip details. Reconcile the existing proposal before resubmitting.");
+            }
+
             List<TrainAssetDto> candidatePool = buildVerifiedCandidatePool(serviceDate);
 
-            String id = "TR-" + serviceDate + "-" + request.getTripCode().trim() + "-" + UUID.randomUUID().toString().substring(0, 8);
+            String id = "TR-" + serviceDate + "-" + requestedTripCode + "-" + UUID.randomUUID().toString().substring(0, 8);
             ScheduleTrip trip = new ScheduleTrip();
             trip.setId(id);
             trip.setTripCode(request.getTripCode().trim());
