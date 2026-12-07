@@ -32,6 +32,7 @@ public class Maintenance {
     private String pendingFleetStatus;
     private Instant activationClaimedAt;
     private String activationClaimOwner;
+    private String creationIdempotencyKey;
 
     public Maintenance() {}
 
@@ -81,4 +82,6 @@ public class Maintenance {
     public void setActivationClaimedAt(Instant activationClaimedAt) { this.activationClaimedAt = activationClaimedAt; }
     public String getActivationClaimOwner() { return activationClaimOwner; }
     public void setActivationClaimOwner(String activationClaimOwner) { this.activationClaimOwner = activationClaimOwner; }
+    public String getCreationIdempotencyKey() { return creationIdempotencyKey; }
+    public void setCreationIdempotencyKey(String creationIdempotencyKey) { this.creationIdempotencyKey = creationIdempotencyKey; }
 }
