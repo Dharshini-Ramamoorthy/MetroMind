@@ -13,7 +13,7 @@ from pathlib import Path
 
 MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "demand_model.joblib"
 
-STATIONS = ["Aluva", "Edapally", "JLN Stadium", "MG Road", "Thrippunithura"]
+STATIONS = ["Aluva", "Edapally", "JLN Stadium", "MG Road", "Petta"]
 DIRECTIONS = ["UP", "DOWN"]
 WEATHER_OPTIONS = ["Clear", "Wet Rails", "Heavy Monsoon"]
 
@@ -22,7 +22,24 @@ _model_bundle = None
 def _load_model():
     global _model_bundle
     if _model_bundle is None:
-        _model_bundle = joblib.load(MODEL_PATH)
+        bundle = joblib.load(MODEL_PATH)
+        if not isinstance(bundle, dict) or "model" not in bundle or "feature_cols" not in bundle:
+            raise RuntimeError("Demand model bundle must contain both 'model' and 'feature_cols'.")
+
+        feature_cols = set(bundle["feature_cols"])
+        required_features = {
+            "day_of_week", "hour", "is_weekend", "is_holiday", "special_event",
+            *(f"station_{station}" for station in STATIONS),
+            *(f"direction_{direction}" for direction in DIRECTIONS),
+            *(f"weather_{weather}" for weather in WEATHER_OPTIONS),
+        }
+        missing_features = sorted(required_features - feature_cols)
+        if missing_features:
+            raise RuntimeError(
+                "Demand model feature schema does not match configured stations/directions/weather. "
+                f"Missing features: {missing_features}. Retrain the model with the current forecast dataset."
+            )
+        _model_bundle = bundle
     return _model_bundle
 
 def _build_feature_row(station: str, direction: str, weather: str,
