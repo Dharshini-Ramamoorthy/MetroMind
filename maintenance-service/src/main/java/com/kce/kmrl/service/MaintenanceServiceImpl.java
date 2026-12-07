@@ -83,7 +83,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             MaintenanceRepository maintenanceRepository,
             @LoadBalanced RestClient.Builder restClientBuilder,
             @Value("${maintenance.cof.upload-dir:./cof-uploads}") String uploadDirPath,
-            @Value("${maintenance.security.gateway-secret:local-dev-secret-change-me}") String gatewaySecret) {
+            @Value("${maintenance.security.gateway-secret}") String gatewaySecret) {
         this(maintenanceRepository, restClientBuilder, uploadDirPath, gatewaySecret, null);
     }
 
@@ -92,7 +92,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             MaintenanceRepository maintenanceRepository,
             @LoadBalanced RestClient.Builder restClientBuilder,
             @Value("${maintenance.cof.upload-dir:./cof-uploads}") String uploadDirPath,
-            @Value("${maintenance.security.gateway-secret:local-dev-secret-change-me}") String gatewaySecret,
+            @Value("${maintenance.security.gateway-secret}") String gatewaySecret,
             MongoTemplate mongoTemplate) {
         this.maintenanceRepository = maintenanceRepository;
         this.mongoTemplate = mongoTemplate;
