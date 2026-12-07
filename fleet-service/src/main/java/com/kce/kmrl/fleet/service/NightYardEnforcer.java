@@ -5,14 +5,25 @@ import com.kce.kmrl.fleet.config.FleetProperties;
 import com.kce.kmrl.fleet.model.TrainAsset;
 import com.kce.kmrl.fleet.model.TrainStatus;
 import com.kce.kmrl.fleet.repository.TrainAssetRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.Set;
 
 @Service
@@ -26,6 +37,13 @@ public class NightYardEnforcer {
     private final ScheduleServiceClient scheduleServiceClient;
     private final FleetProperties properties;
 
+    private static final String LEASE_COLLECTION = "fleet_scheduled_job_leases";
+    private static final String NIGHT_YARD_LEASE_ID = "night-yard-enforcer";
+    private static final long LEASE_SECONDS = 900L;
+
+    @Autowired(required = false)
+    private MongoTemplate mongoTemplate;
+
     public NightYardEnforcer(TrainAssetRepository trainRepository,
                              FleetService fleetService,
                              ScheduleServiceClient scheduleServiceClient,
@@ -38,7 +56,52 @@ public class NightYardEnforcer {
 
     @Scheduled(fixedRateString = "${fleet.night-yard.check-interval-ms:180000}")
     public void enforceNightMaintenanceWindow() {
-        enforceNightMaintenanceWindowAt(LocalTime.now(KOLKATA));
+        if (mongoTemplate == null) {
+            log.error("Skipping Night Yard enforcement because the distributed MongoDB lease store is unavailable.");
+            return;
+        }
+        String owner = UUID.randomUUID().toString();
+        if (!acquireNightYardLease(owner)) {
+            return;
+        }
+        try {
+            enforceNightMaintenanceWindowAt(LocalTime.now(KOLKATA));
+        } finally {
+            releaseNightYardLease(owner);
+        }
+    }
+
+    private boolean acquireNightYardLease(String owner) {
+        Instant now = Instant.now();
+        Query query = Query.query(Criteria.where("_id").is(NIGHT_YARD_LEASE_ID)
+                .andOperator(new Criteria().orOperator(
+                        Criteria.where("expiresAt").lte(now),
+                        Criteria.where("expiresAt").exists(false))));
+        Update update = new Update()
+                .set("owner", owner)
+                .set("expiresAt", now.plusSeconds(LEASE_SECONDS));
+        try {
+            Map<?, ?> lease = mongoTemplate.findAndModify(
+                    query, update, FindAndModifyOptions.options().upsert(true).returnNew(true),
+                    Map.class, LEASE_COLLECTION);
+            return lease != null && owner.equals(lease.get("owner"));
+        } catch (DuplicateKeyException alreadyOwned) {
+            log.debug("Another Fleet instance owns the Night Yard enforcement lease.");
+            return false;
+        } catch (RuntimeException leaseFailure) {
+            log.error("Could not acquire Night Yard enforcement lease; skipping this run.", leaseFailure);
+            return false;
+        }
+    }
+
+    private void releaseNightYardLease(String owner) {
+        try {
+            mongoTemplate.remove(Query.query(Criteria.where("_id").is(NIGHT_YARD_LEASE_ID)
+                    .and("owner").is(owner)), LEASE_COLLECTION);
+        } catch (RuntimeException releaseFailure) {
+            log.warn("Could not release Night Yard enforcement lease; it will expire automatically.",
+                    releaseFailure);
+        }
     }
 
     /**
