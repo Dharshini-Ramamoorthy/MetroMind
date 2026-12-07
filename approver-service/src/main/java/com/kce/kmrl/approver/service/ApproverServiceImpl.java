@@ -252,8 +252,6 @@ public class ApproverServiceImpl implements ApproverService {
 
         String latestComments = historyRepository.findByTaskId(taskId).stream()
                 .filter(h -> h.getDecision() == claimed.getStatus())
-                .map(ApprovalHistory::getComments)
-                .filter(Objects::nonNull)
                 .max(Comparator.comparing(
                         ApprovalHistory::getTimestamp,
                         Comparator.nullsFirst(Comparator.naturalOrder())))
