@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Value;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -36,6 +37,9 @@ public class DataInitializerService implements CommandLineRunner {
     private final AuditLedgerRepository ledgerRepository;
     private final FleetProperties properties;
 
+    @Value("${spring.profiles.active:}")
+    private String activeProfiles;
+
     public DataInitializerService(TrainAssetRepository trainRepository,
                                   AuditLedgerRepository ledgerRepository,
                                   FleetProperties properties) {
@@ -50,6 +54,16 @@ public class DataInitializerService implements CommandLineRunner {
         if (!seed.isEnabled()) {
             log.info("Demo fleet seeding is disabled (fleet.seed.enabled=false) — skipping startup seed.");
             return;
+        }
+
+        boolean demoProfile = java.util.Arrays.stream(
+                        activeProfiles == null ? new String[0] : activeProfiles.split(","))
+                .map(String::trim)
+                .map(String::toLowerCase)
+                .anyMatch(profile -> profile.equals("dev") || profile.equals("test"));
+        if (!demoProfile) {
+            throw new IllegalStateException(
+                    "Fleet demo seeding is allowed only with the dev or test Spring profile.");
         }
 
         long existing = trainRepository.count();
