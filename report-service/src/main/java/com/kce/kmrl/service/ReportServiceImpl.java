@@ -58,6 +58,9 @@ public class ReportServiceImpl implements ReportService {
 
     @Override
     public ReportResponse generateLiveReport(GenerateReportRequest request) {
+        if (request == null || request.getCategory() == null || request.getCategory().isBlank()) {
+            throw new IllegalArgumentException("A report category is required.");
+        }
         ReportCategory category = ReportCategory.fromString(request.getCategory());
 
         LiveSummaryDto live = generationService.fetchLiveSummary(category);
