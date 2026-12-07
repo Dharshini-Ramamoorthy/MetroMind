@@ -122,7 +122,23 @@ public class AlertServiceImpl implements AlertService {
 
         fleetClient.ensureTrainExists(trainId);
         boolean hadActiveTrip = scheduleClient.withdrawTrain(trainId, true);
-        fleetClient.updateTrainStatus(trainId, "IN_MAINTENANCE");
+        try {
+            fleetClient.updateTrainStatus(trainId, "IN_MAINTENANCE");
+        } catch (RuntimeException fleetFailure) {
+            // Schedule withdrawal may already have succeeded. Record the partial outcome
+            // rather than presenting the operation as a clean failure with no audit trail.
+            try {
+                ledgerRepository.save(buildLedgerEntry(
+                        alert, "ISOLATE_PARTIAL_FAILURE", operatorUserId, operatorRole,
+                        "train=" + trainId + ";activeTripWithdrawn=" + hadActiveTrip
+                                + ";fleetStatusUpdateFailed=" + fleetFailure.getClass().getSimpleName()));
+            } catch (RuntimeException auditFailure) {
+                fleetFailure.addSuppressed(auditFailure);
+            }
+            throw new IllegalStateException(
+                    "Schedule withdrawal completed, but Fleet status could not be changed to IN_MAINTENANCE. "
+                            + "Reconcile train " + trainId + " before retrying.", fleetFailure);
+        }
 
         AuditLedgerEntry entry = buildLedgerEntry(
                 alert,
