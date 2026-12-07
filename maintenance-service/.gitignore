@@ -31,3 +31,5 @@ build/
 
 ### VS Code ###
 .vscode/
+# Uploaded certificates are runtime data, never source-controlled.
+/cof-uploads/
