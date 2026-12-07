@@ -24,6 +24,7 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -339,6 +340,7 @@ public class ApproverServiceImpl implements ApproverService {
     }
 
     private ApprovalTaskDTO executeAndRecordCallback(ApprovalTask task, ApprovalStatus decisionStatus, String comments) {
+        LocalDateTime claimedAt = task.getUpdatedAt();
         LocalDateTime attemptTime = LocalDateTime.now(KOLKATA);
         try {
             if (decisionStatus == ApprovalStatus.APPROVED) {
@@ -346,18 +348,52 @@ public class ApproverServiceImpl implements ApproverService {
             } else {
                 executeRejectionOrChangesCallback(task, decisionStatus, comments);
             }
-            task.setCallbackStatus(CallbackStatus.SUCCEEDED);
-            task.setCallbackError(null);
-            task.setCallbackAttemptedAt(attemptTime);
-            task.setUpdatedAt(attemptTime);
-            return mapToDTO(taskRepository.save(task));
+            return mapToDTO(recordCallbackResult(task, claimedAt, CallbackStatus.SUCCEEDED, null, attemptTime));
         } catch (Exception e) {
             log.error("Downstream callback FAILED for task {} (decision={}): {}", task.getId(), decisionStatus, e.getMessage(), e);
-            task.setCallbackStatus(CallbackStatus.FAILED);
-            task.setCallbackError(e.getMessage());
-            task.setCallbackAttemptedAt(attemptTime);
-            task.setUpdatedAt(attemptTime);
-            return mapToDTO(taskRepository.save(task));
+            return mapToDTO(recordCallbackResult(task, claimedAt, CallbackStatus.FAILED, e.getMessage(), attemptTime));
+        }
+    }
+
+    private ApprovalTask recordCallbackResult(ApprovalTask task, LocalDateTime claimedAt,
+                                              CallbackStatus status, String error, LocalDateTime attemptedAt) {
+        if (mongoTemplate == null) {
+            task.setCallbackStatus(status);
+            task.setCallbackError(error);
+            task.setCallbackAttemptedAt(attemptedAt);
+            task.setUpdatedAt(attemptedAt);
+            return taskRepository.save(task);
+        }
+        Query claimedState = Query.query(Criteria.where("_id").is(task.getId())
+                .and("callbackStatus").is(CallbackStatus.PROCESSING)
+                .and("updatedAt").is(claimedAt));
+        Update update = new Update()
+                .set("callbackStatus", status)
+                .set("callbackError", error)
+                .set("callbackAttemptedAt", attemptedAt)
+                .set("updatedAt", attemptedAt);
+        long updated = mongoTemplate.updateFirst(claimedState, update, ApprovalTask.class).getMatchedCount();
+        if (updated == 0) {
+            log.warn("Callback result for task {} was not written because its processing claim is no longer current.",
+                    task.getId());
+        }
+        return taskRepository.findById(task.getId()).orElse(task);
+    }
+
+    @Scheduled(fixedDelayString = "${approver.callback.recovery-interval-ms:60000}")
+    public void recoverStaleCallbacks() {
+        LocalDateTime now = LocalDateTime.now(KOLKATA);
+        LocalDateTime staleBefore = now.minusMinutes(10);
+        Query staleProcessing = Query.query(Criteria.where("callbackStatus").is(CallbackStatus.PROCESSING)
+                .and("updatedAt").lt(staleBefore));
+        Update markFailed = new Update()
+                .set("callbackStatus", CallbackStatus.FAILED)
+                .set("callbackError", "Callback worker did not complete; manual retry is available.")
+                .set("callbackAttemptedAt", now)
+                .set("updatedAt", now);
+        long recovered = mongoTemplate.updateMulti(staleProcessing, markFailed, ApprovalTask.class).getModifiedCount();
+        if (recovered > 0) {
+            log.warn("Marked {} stale approval callback(s) as FAILED so they can be retried.", recovered);
         }
     }
 
