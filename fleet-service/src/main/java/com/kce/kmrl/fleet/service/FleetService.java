@@ -26,6 +26,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -669,11 +670,66 @@ public class FleetService {
 
     private void logAuditEntry(String trainNumber, String vector, String opCode) {
         synchronized (auditChainLock) {
-            String id = "L-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 4);
-            String timestamp = LocalDateTime.now(KOLKATA).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
-            String previousHash = resolvePreviousHash();
-            String hash = computeSha256Hash(id, timestamp, trainNumber, vector, opCode, previousHash);
-            ledgerRepository.save(new AuditLedgerEntry(id, timestamp, trainNumber, vector, opCode, previousHash, hash));
+            String owner = UUID.randomUUID().toString();
+            boolean distributedLock = mongoTemplate != null;
+            if (distributedLock && !acquireAuditChainLease(owner)) {
+                throw new DependentServiceUnavailableException(
+                        "Fleet audit ledger is busy; the operation could not be safely audited. Please retry.");
+            }
+            try {
+                String id = "L-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 4);
+                String timestamp = LocalDateTime.now(KOLKATA).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+                String previousHash = resolvePreviousHash();
+                String hash = computeSha256Hash(id, timestamp, trainNumber, vector, opCode, previousHash);
+                ledgerRepository.save(new AuditLedgerEntry(id, timestamp, trainNumber, vector, opCode, previousHash, hash));
+            } finally {
+                if (distributedLock) {
+                    releaseAuditChainLease(owner);
+                }
+            }
+        }
+    }
+
+    private boolean acquireAuditChainLease(String owner) {
+        for (int attempt = 0; attempt < 20; attempt++) {
+            Instant now = Instant.now();
+            Query query = Query.query(Criteria.where("_id").is("fleet-audit-chain")
+                    .andOperator(new Criteria().orOperator(
+                            Criteria.where("expiresAt").lte(now),
+                            Criteria.where("expiresAt").exists(false))));
+            Update update = new Update()
+                    .set("owner", owner)
+                    .set("expiresAt", now.plusSeconds(30));
+            try {
+                Map<?, ?> lease = mongoTemplate.findAndModify(
+                        query, update, FindAndModifyOptions.options().upsert(true).returnNew(true),
+                        Map.class, "fleet_audit_chain_locks");
+                if (lease != null && owner.equals(lease.get("owner"))) {
+                    return true;
+                }
+            } catch (DuplicateKeyException anotherInstanceOwnsLease) {
+                // Another instance owns the chain; briefly wait and retry.
+            } catch (RuntimeException lockFailure) {
+                log.error("Could not acquire distributed Fleet audit-chain lock.", lockFailure);
+                return false;
+            }
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private void releaseAuditChainLease(String owner) {
+        try {
+            mongoTemplate.remove(Query.query(Criteria.where("_id").is("fleet-audit-chain")
+                    .and("owner").is(owner)), "fleet_audit_chain_locks");
+        } catch (RuntimeException releaseFailure) {
+            log.warn("Could not release distributed Fleet audit-chain lock; it will expire automatically.",
+                    releaseFailure);
         }
     }
 
