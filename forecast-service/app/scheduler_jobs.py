@@ -182,6 +182,16 @@ def generate_nightly_schedule(weather: str = "Clear", is_holiday: bool = False,
     """
     target_date = (_now_ist().date() + timedelta(days=2)).isoformat()
     batch_tag   = "NIGHTLY"
+    previous_batch = _get_batch(target_date, batch_tag)
+
+    if force and previous_batch is not None:
+        previous_states = _load_trip_states(previous_batch)
+        if any(state.get("status") == "ok" for state in previous_states.values()):
+            return {
+                "service_date": target_date,
+                "status": "force_blocked",
+                "message": "At least one proposal was already accepted by Schedule Service. Reconcile or withdraw existing proposals before forcing a regenerated batch.",
+            }
 
     if not force and _already_complete(target_date, batch_tag):
         log.info(
@@ -197,9 +207,7 @@ def generate_nightly_schedule(weather: str = "Clear", is_holiday: bool = False,
 
     # On a force-run we start fresh; otherwise load any existing per-trip state
     # so we only retry the ones that failed last time.
-    existing_states = {} if force else _load_trip_states(
-        _get_batch(target_date, batch_tag)
-    )
+    existing_states = {} if force else _load_trip_states(previous_batch)
 
     trip_states = _submit_trips(trips, target_date, SOURCE_NIGHTLY,
                                 batch_tag, existing_states)
