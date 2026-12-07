@@ -12,6 +12,8 @@ import java.util.List;
 public interface MaintenanceRepository extends MongoRepository<Maintenance, String> {
     List<Maintenance> findByTrainNumber(String trainNumber);
     List<Maintenance> findByTrainNumberIgnoreCase(String trainNumber);
+    java.util.Optional<Maintenance> findByTrainNumberIgnoreCaseAndCreationIdempotencyKey(
+            String trainNumber, String creationIdempotencyKey);
     List<Maintenance> findByStatusAndPlannedMaintenanceDateLessThanEqual(
         MaintenanceStatus status, LocalDate date);
     List<Maintenance> findByFleetStatusSyncFailedTrue();
