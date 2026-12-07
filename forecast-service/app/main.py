@@ -31,6 +31,7 @@ those events already originate in your system.
 
 from contextlib import asynccontextmanager
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -66,6 +67,14 @@ app = FastAPI(
 )
 
 app.add_middleware(GatewayHeaderAuthenticationMiddleware)
+
+KOLKATA_TZ = ZoneInfo("Asia/Kolkata")
+
+def _to_kolkata_time(value: datetime) -> datetime:
+    """Interpret naive API timestamps as Kolkata local time and normalize aware values."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=KOLKATA_TZ)
+    return value.astimezone(KOLKATA_TZ)
 
 class DemandResponse(BaseModel):
     station: str
@@ -161,6 +170,7 @@ def get_demand(
         raise HTTPException(status_code=400, detail="timestamp must be ISO 8601, e.g. 2025-08-15T08:00:00")
 
     try:
+        dt = _to_kolkata_time(dt)
         demand = predict_demand(station, direction, weather, dt, is_holiday, special_event)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -238,6 +248,7 @@ def get_schedule_recommendation(
     if weather not in WEATHER_OPTIONS:
         raise HTTPException(status_code=400, detail=f"weather must be one of {WEATHER_OPTIONS}")
 
+    dt = _to_kolkata_time(dt)
     corridor = predict_corridor_demand(weather, dt, is_holiday, special_event)
     peak_key = max(corridor, key=corridor.get)
     peak_demand = corridor[peak_key]
