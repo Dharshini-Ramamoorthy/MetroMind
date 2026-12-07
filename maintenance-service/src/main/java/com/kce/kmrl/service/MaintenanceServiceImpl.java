@@ -638,8 +638,10 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         Maintenance ticket = maintenanceRepository.findById(ticketId).orElseThrow(() -> new TicketNotFoundException(ticketId));
         String stored = ticket.getCofDocumentStoredFileName();
         if (stored == null || stored.isBlank()) { throw new InvalidRequestException("No CoF document has been stored for ticket " + ticketId + "."); }
-        Path filePath = uploadDir.resolve(stored);
-        if (!Files.exists(filePath)) { throw new InvalidRequestException("CoF document for ticket " + ticketId + " is recorded but the file is missing on disk."); }
+        Path filePath = uploadDir.resolve(stored).normalize();
+        if (!filePath.startsWith(uploadDir.normalize()) || !Files.isRegularFile(filePath)) {
+            throw new InvalidRequestException("CoF document for ticket " + ticketId + " is unavailable.");
+        }
         return new FileSystemResource(filePath);
     }
 
