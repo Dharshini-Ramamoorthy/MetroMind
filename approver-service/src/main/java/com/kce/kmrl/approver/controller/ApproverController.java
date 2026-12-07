@@ -17,6 +17,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import org.springframework.data.domain.Page;
 
 @RestController
 @RequestMapping("/api/approver")
@@ -95,5 +96,18 @@ public class ApproverController {
                 ? authentication.getAuthorities().stream().findFirst().map(Object::toString).orElse("")
                 : "";
         return ResponseEntity.ok(approverService.getApprovalHistory(approverRole, approverUser));
+    }
+
+    @PreAuthorize("hasAnyRole('SADA','ADMIN','MDS','OC','SYSTEM')")
+    @GetMapping("/history/page")
+    public ResponseEntity<Page<ApprovalHistoryDTO>> getHistoryPage(
+            Authentication authentication,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        String approverUser = authentication != null ? authentication.getName() : "unknown";
+        String approverRole = authentication != null
+                ? authentication.getAuthorities().stream().findFirst().map(Object::toString).orElse("")
+                : "";
+        return ResponseEntity.ok(approverService.getApprovalHistory(approverRole, approverUser, page, size));
     }
 }
