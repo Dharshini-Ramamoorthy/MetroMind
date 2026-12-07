@@ -142,7 +142,7 @@ def predict_daily_profile(weather: str, service_date: datetime, is_holiday: bool
                           special_event: bool = False, incident: bool = False) -> list:
     """Vectorized prediction for all 30-min slots from 05:00 to 23:00 in one batch (~30ms)."""
     if weather not in WEATHER_OPTIONS:
-        weather = "Clear"
+        raise ValueError(f"Unknown weather '{weather}'. Expected one of {WEATHER_OPTIONS}")
 
     bundle = _load_model()
     model = bundle["model"]
