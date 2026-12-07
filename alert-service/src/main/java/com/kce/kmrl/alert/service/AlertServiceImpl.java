@@ -230,7 +230,10 @@ public class AlertServiceImpl implements AlertService {
 
     @Override
     public List<LedgerEntryResponse> getLedger() {
-        return ledgerRepository.findAllByOrderByResolvedAtDesc().stream()
+        // Preserve the existing array response for current UI consumers while bounding database work.
+        return ledgerRepository.findAllByOrderByResolvedAtDesc(
+                        PageRequest.of(0, 500, Sort.by(Sort.Direction.DESC, "resolvedAt")))
+                .getContent().stream()
                 .map(LedgerEntryResponse::from)
                 .toList();
     }
