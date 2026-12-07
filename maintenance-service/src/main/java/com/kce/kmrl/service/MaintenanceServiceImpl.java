@@ -140,12 +140,27 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         }
         String trainNumber = request.getTrainNumber().trim().toUpperCase(Locale.ROOT);
         request.setTrainNumber(trainNumber);
+        String idempotencyKey = request.getIdempotencyKey() != null && !request.getIdempotencyKey().isBlank()
+                ? request.getIdempotencyKey().trim() : null;
+        request.setIdempotencyKey(idempotencyKey);
+        if (idempotencyKey != null) {
+            Maintenance existingByKey = findIdempotentTicket(request, trainNumber, idempotencyKey);
+            if (existingByKey != null) {
+                return mapToResponse(existingByKey);
+            }
+        }
 
         String lockHolder = UUID.randomUUID().toString();
         acquireTrainCreationLock(trainNumber, lockHolder);
         AtomicBoolean lockLost = new AtomicBoolean(false);
         ScheduledExecutorService renewal = startTrainCreationLockRenewal(trainNumber, lockHolder, lockLost);
         try {
+            if (idempotencyKey != null) {
+                Maintenance existingByKey = findIdempotentTicket(request, trainNumber, idempotencyKey);
+                if (existingByKey != null) {
+                    return mapToResponse(existingByKey);
+                }
+            }
             List<Maintenance> existing = maintenanceRepository.findByTrainNumberIgnoreCase(trainNumber);
             boolean hasUnresolved = existing.stream().anyMatch(m -> UNRESOLVED.contains(m.getStatus()));
             if (hasUnresolved) {
@@ -163,6 +178,23 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             renewal.shutdownNow();
             releaseTrainCreationLock(trainNumber, lockHolder);
         }
+    }
+
+    private Maintenance findIdempotentTicket(CreateTicketRequest request, String trainNumber, String idempotencyKey) {
+        Maintenance existing = maintenanceRepository
+                .findByTrainNumberIgnoreCaseAndCreationIdempotencyKey(trainNumber, idempotencyKey)
+                .orElse(null);
+        if (existing == null) {
+            return null;
+        }
+        boolean sameRequest = existing.getRepairType() == request.getRepairType()
+                && Objects.equals(existing.getDescription(), request.getDescription())
+                && Objects.equals(existing.getCreatedBy(), request.getCreatedBy());
+        if (!sameRequest) {
+            throw new InvalidRequestException(
+                    "Idempotency key was already used for a different maintenance ticket request.");
+        }
+        return existing;
     }
 
     private void acquireTrainCreationLock(String trainNumber, String lockHolder) {
@@ -242,6 +274,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         m.setPlannedMaintenanceDate(plannedDate);
         m.setStatus(MaintenanceStatus.SCHEDULED);
         m.setCreatedBy(request.getCreatedBy());
+        m.setCreationIdempotencyKey(request.getIdempotencyKey());
         m.setCreatedAt(Instant.now());
         m.setTrainPulled(false);
         m.setWithdrawalStatus(TrainWithdrawalStatus.NOT_REQUIRED);
