@@ -595,8 +595,12 @@ public class FleetService {
         return value == null ? "" : value.trim().toUpperCase(Locale.ROOT);
     }
 
-    @SuppressWarnings("unchecked")
     public Map<String, Object> requestOverride(String trainId, FleetOverrideRequest request) {
+        return requestOverride(trainId, request, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> requestOverride(String trainId, FleetOverrideRequest request, String idempotencyKey) {
         if (request == null || request.getTargetStatus() == null) {
             throw new InvalidRequestException("Target status is required for a fleet override request.");
         }
@@ -617,7 +621,12 @@ public class FleetService {
         headers.set("X-User-Id", "fleet-service");
         headers.set("X-User-Role", "SYSTEM");
         headers.set("Content-Type", "application/json");
-        headers.set("Idempotency-Key", "FLEET_OVERRIDE:" + train.getId() + ":" + UUID.randomUUID());
+        String resolvedIdempotencyKey = idempotencyKey != null && !idempotencyKey.isBlank()
+                ? idempotencyKey.trim()
+                : "FLEET_OVERRIDE:" + UUID.nameUUIDFromBytes(
+                        (train.getId() + "|" + originalStatus + "|" + targetStatus + "|"
+                                + request.getReason().trim()).getBytes(StandardCharsets.UTF_8));
+        headers.set("Idempotency-Key", resolvedIdempotencyKey);
         if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
             headers.set("X-Gateway-Secret", internalServiceSecret);
         }
