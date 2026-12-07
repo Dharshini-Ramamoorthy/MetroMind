@@ -4,13 +4,8 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
@@ -19,70 +14,62 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 @Component
 public class GatewayHeaderAuthenticationFilter extends OncePerRequestFilter {
 
-    private static final Logger log =
-        LoggerFactory.getLogger(GatewayHeaderAuthenticationFilter.class);
-
-    private static final Set<String> VALID_ROLES = Set.of("OC", "MDS", "SADA");
-
+    private static final Set<String> ALLOWED_ROLES = Set.of("OC", "MDS", "SADA", "SYSTEM");
     private final String gatewaySecret;
-    private final boolean requireGatewaySecret;
 
-    public GatewayHeaderAuthenticationFilter(
-            Environment environment,
-            @Value("${alert.security.gateway-secret:}") String gatewaySecret,
-            @Value("${alert.security.require-gateway-secret:true}") boolean requireGatewaySecret) {
-        this.gatewaySecret = gatewaySecret != null ? gatewaySecret : "";
-        this.requireGatewaySecret = requireGatewaySecret;
-
-        boolean isDevOrTest = environment.acceptsProfiles(Profiles.of("dev", "test"));
-        if (this.requireGatewaySecret && !isDevOrTest) {
-            if (this.gatewaySecret.isBlank()) {
-                throw new IllegalStateException(
-                    "alert.security.gateway-secret must be configured and non-blank in non-dev profiles when require-gateway-secret is true");
-            }
+    public GatewayHeaderAuthenticationFilter(@Value("${alert.security.gateway-secret}") String gatewaySecret) {
+        if (gatewaySecret == null || gatewaySecret.isBlank()) {
+            throw new IllegalStateException("alert.security.gateway-secret must be configured and non-blank.");
         }
+        this.gatewaySecret = gatewaySecret;
     }
 
     @Override
-    protected void doFilterInternal(HttpServletRequest request,
-                                    HttpServletResponse response,
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-
-        if (requireGatewaySecret && gatewaySecret.isBlank()) {
-            response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "Gateway secret is not configured");
+        String path = request.getRequestURI();
+        if ("/actuator/health".equals(path) || "/actuator/info".equals(path)) {
+            filterChain.doFilter(request, response);
             return;
         }
-        if (requireGatewaySecret || !gatewaySecret.isBlank()) {
-            String presented = request.getHeader("X-Gateway-Secret");
-            if (presented == null || !MessageDigest.isEqual(
-                    gatewaySecret.getBytes(StandardCharsets.UTF_8),
-                    presented.getBytes(StandardCharsets.UTF_8))) {
 
-                log.warn("Ignoring identity headers on {} – missing/incorrect X-Gateway-Secret " +
-                    "(request did not come through api-gateway)", request.getRequestURI());
-                filterChain.doFilter(request, response);
-                return;
-            }
+        String presented = request.getHeader("X-Gateway-Secret");
+        if (presented == null || !MessageDigest.isEqual(
+                gatewaySecret.getBytes(StandardCharsets.UTF_8),
+                presented.getBytes(StandardCharsets.UTF_8))) {
+            reject(response, "Missing or incorrect gateway secret");
+            return;
         }
-
 
         String userId = request.getHeader("X-User-Id");
-        String role   = request.getHeader("X-User-Role");
-
-        if (role != null && VALID_ROLES.contains(role.toUpperCase())) {
-            List<GrantedAuthority> authorities =
-                List.of(new SimpleGrantedAuthority("ROLE_" + role.toUpperCase()));
-            var authentication = new UsernamePasswordAuthenticationToken(
-                userId != null ? userId : "unknown", null, authorities);
-            SecurityContextHolder.getContext().setAuthentication(authentication);
+        String role = request.getHeader("X-User-Role");
+        if (userId == null || userId.isBlank() || role == null || role.isBlank()) {
+            reject(response, "Missing gateway caller identity");
+            return;
         }
 
+        String cleanRole = role.trim().toUpperCase(Locale.ROOT);
+        if (cleanRole.startsWith("ROLE_")) cleanRole = cleanRole.substring(5);
+        if (!ALLOWED_ROLES.contains(cleanRole)) {
+            reject(response, "Unrecognized caller role");
+            return;
+        }
+
+        var authentication = new UsernamePasswordAuthenticationToken(
+                userId.trim(), null, Set.of(new SimpleGrantedAuthority("ROLE_" + cleanRole)));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
         filterChain.doFilter(request, response);
+    }
+
+    private void reject(HttpServletResponse response, String message) throws IOException {
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setContentType("application/json");
+        response.getWriter().write("{\"status\":401,\"error\":\"Unauthorized\",\"message\":\"" + message + "\"}");
     }
 }
