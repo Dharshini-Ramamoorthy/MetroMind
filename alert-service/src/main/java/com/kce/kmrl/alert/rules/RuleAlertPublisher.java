@@ -81,7 +81,7 @@ public class RuleAlertPublisher {
         boolean isNew = existing.isEmpty();
 
         alert.setId(alertId);
-        alert.setTime(LocalTime.now(IST).format(TIME_FMT));
+        alert.setTime(LocalTime.now(clock.withZone(IST)).format(TIME_FMT));
         alert.setSeverity(severity);
         alert.setTitle(title);
         alert.setSubtitle(subtitle);
@@ -93,7 +93,7 @@ public class RuleAlertPublisher {
         alert.setTargetUserId(targetUserId);
         alert.setSourceEntityId(sourceEntityId);
         if (isNew) {
-            alert.setCreatedAt(Instant.now());
+            alert.setCreatedAt(clock.instant());
         }
 
         alertRepository.save(alert);
@@ -125,7 +125,7 @@ public class RuleAlertPublisher {
         }
 
         Alert alert = existing.get();
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         AuditLedgerEntry entry = new AuditLedgerEntry();
         entry.setIncidentId(alert.getId());
         entry.setAction("AUTO_RESOLVE");
@@ -167,7 +167,7 @@ public class RuleAlertPublisher {
 
         Alert alert = new Alert();
         alert.setId(eventAlertId(dedupeKey, alertIdPrefix));
-        alert.setTime(LocalTime.now(IST).format(TIME_FMT));
+        alert.setTime(LocalTime.now(clock.withZone(IST)).format(TIME_FMT));
         alert.setSeverity(severity);
         alert.setTitle(title);
         alert.setSubtitle(subtitle);
@@ -175,7 +175,7 @@ public class RuleAlertPublisher {
         alert.setFields(fields);
         alert.setPredictive(predictive);
         alert.setSparkline(sparkline);
-        alert.setCreatedAt(Instant.now());
+        alert.setCreatedAt(clock.instant());
         alert.setTargetRoles(targetRoles);
         alert.setTargetUserId(targetUserId);
 
