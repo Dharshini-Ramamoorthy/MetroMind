@@ -672,16 +672,22 @@ public class FleetService {
         synchronized (auditChainLock) {
             String owner = UUID.randomUUID().toString();
             boolean distributedLock = mongoTemplate != null;
-            if (distributedLock && !acquireAuditChainLease(owner)) {
+            Long sequence = distributedLock ? acquireAuditChainLease(owner) : null;
+            if (distributedLock && sequence == null) {
                 throw new DependentServiceUnavailableException(
                         "Fleet audit ledger is busy; the operation could not be safely audited. Please retry.");
             }
             try {
-                String id = "L-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 4);
+                String id = distributedLock
+                        ? "L-" + String.format(Locale.ROOT, "%020d", sequence)
+                        : "L-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 4);
                 String timestamp = LocalDateTime.now(KOLKATA).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
                 String previousHash = resolvePreviousHash();
                 String hash = computeSha256Hash(id, timestamp, trainNumber, vector, opCode, previousHash);
-                ledgerRepository.save(new AuditLedgerEntry(id, timestamp, trainNumber, vector, opCode, previousHash, hash));
+                AuditLedgerEntry entry = new AuditLedgerEntry(
+                        id, timestamp, trainNumber, vector, opCode, previousHash, hash,
+                        sequence != null ? sequence : 0L);
+                ledgerRepository.save(entry);
             } finally {
                 if (distributedLock) {
                     releaseAuditChainLease(owner);
@@ -690,7 +696,7 @@ public class FleetService {
         }
     }
 
-    private boolean acquireAuditChainLease(String owner) {
+    private Long acquireAuditChainLease(String owner) {
         for (int attempt = 0; attempt < 20; attempt++) {
             Instant now = Instant.now();
             Query query = Query.query(Criteria.where("_id").is("fleet-audit-chain")
@@ -699,34 +705,37 @@ public class FleetService {
                             Criteria.where("expiresAt").exists(false))));
             Update update = new Update()
                     .set("owner", owner)
-                    .set("expiresAt", now.plusSeconds(30));
+                    .set("expiresAt", now.plusSeconds(30))
+                    .inc("sequence", 1L);
             try {
                 Map<?, ?> lease = mongoTemplate.findAndModify(
                         query, update, FindAndModifyOptions.options().upsert(true).returnNew(true),
                         Map.class, "fleet_audit_chain_locks");
-                if (lease != null && owner.equals(lease.get("owner"))) {
-                    return true;
+                if (lease != null && owner.equals(lease.get("owner"))
+                        && lease.get("sequence") instanceof Number value) {
+                    return value.longValue();
                 }
             } catch (DuplicateKeyException anotherInstanceOwnsLease) {
                 // Another instance owns the chain; briefly wait and retry.
             } catch (RuntimeException lockFailure) {
                 log.error("Could not acquire distributed Fleet audit-chain lock.", lockFailure);
-                return false;
+                return null;
             }
             try {
                 Thread.sleep(50L);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                return false;
+                return null;
             }
         }
-        return false;
+        return null;
     }
 
     private void releaseAuditChainLease(String owner) {
         try {
-            mongoTemplate.remove(Query.query(Criteria.where("_id").is("fleet-audit-chain")
-                    .and("owner").is(owner)), "fleet_audit_chain_locks");
+            Query query = Query.query(Criteria.where("_id").is("fleet-audit-chain").and("owner").is(owner));
+            Update release = new Update().set("expiresAt", Instant.EPOCH).unset("owner");
+            mongoTemplate.updateFirst(query, release, "fleet_audit_chain_locks");
         } catch (RuntimeException releaseFailure) {
             log.warn("Could not release distributed Fleet audit-chain lock; it will expire automatically.",
                     releaseFailure);
@@ -735,8 +744,13 @@ public class FleetService {
 
     private String resolvePreviousHash() {
         if (mongoTemplate != null) {
-            Query q = new Query().with(Sort.by(Sort.Direction.DESC, "_id")).limit(1);
-            AuditLedgerEntry latest = mongoTemplate.findOne(q, AuditLedgerEntry.class);
+            Query sequenced = Query.query(Criteria.where("sequence").gt(0))
+                    .with(Sort.by(Sort.Direction.DESC, "sequence")).limit(1);
+            AuditLedgerEntry latest = mongoTemplate.findOne(sequenced, AuditLedgerEntry.class);
+            if (latest == null) {
+                Query legacy = new Query().with(Sort.by(Sort.Direction.DESC, "_id")).limit(1);
+                latest = mongoTemplate.findOne(legacy, AuditLedgerEntry.class);
+            }
             if (latest != null && latest.getHash() != null) {
                 return latest.getHash();
             }
