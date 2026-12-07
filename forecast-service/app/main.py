@@ -276,6 +276,9 @@ def get_daily_forecast_profile(
     except ValueError:
         raise HTTPException(status_code=400, detail="service_date must be YYYY-MM-DD")
 
+    if weather not in WEATHER_OPTIONS:
+        raise HTTPException(status_code=400, detail=f"weather must be one of {WEATHER_OPTIONS}")
+
     slots = predict_daily_profile(weather, parsed_date, is_holiday, special_event, incident)
     return {
         "service_date": service_date,
