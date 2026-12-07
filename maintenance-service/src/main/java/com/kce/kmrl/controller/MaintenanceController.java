@@ -37,7 +37,7 @@ public class MaintenanceController {
         return ResponseEntity.ok(maintenanceService.getTicketById(id));
     }
 
-    @PreAuthorize("hasRole('MDS')")
+    @PreAuthorize("hasAnyRole('MDS','SYSTEM')")
     @PostMapping("/tickets")
     public ResponseEntity<MaintenanceResponse> createTicket(@Valid @RequestBody CreateTicketRequest request) {
         return new ResponseEntity<>(maintenanceService.createTicket(request), HttpStatus.CREATED);
