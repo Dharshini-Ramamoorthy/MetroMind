@@ -595,6 +595,8 @@ public class ApproverServiceImpl implements ApproverService {
             if (task != null) {
                 dto.setTitle(task.getTitle());
                 dto.setRequestType(task.getRequestType());
+                dto.setCallbackStatus(task.getCallbackStatus());
+                dto.setCallbackError(task.getCallbackError());
             }
             return dto;
         }).collect(Collectors.toList());
