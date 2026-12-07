@@ -455,14 +455,21 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
                 fetch(`${ROOT_API_BASE}/api/approver/history`, { headers }),
             ]);
 
-            let data = [];
-            if (tripsRes.status === "fulfilled" && tripsRes.value.ok) {
-                data = await tripsRes.value.json();
+            if (tripsRes.status !== "fulfilled") {
+                throw new Error("Schedule service could not be reached. Existing schedule data has been preserved.");
+            }
+            if (!tripsRes.value.ok) {
+                throw new Error(`Unable to load schedule (${tripsRes.value.status}). Please retry.`);
+            }
+            const data = await tripsRes.value.json();
+            if (!Array.isArray(data)) {
+                throw new Error("Schedule service returned an invalid response. Existing schedule data has been preserved.");
             }
 
             let historyList = [];
             if (historyRes.status === "fulfilled" && historyRes.value.ok) {
-                historyList = await historyRes.value.json();
+                const historyPayload = await historyRes.value.json();
+                historyList = Array.isArray(historyPayload) ? historyPayload : [];
             }
 
             // Check if there is an approval/rejection decision for this serviceDate
@@ -512,9 +519,15 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
                 setCached(`schedule_trips_${selectedDate}`, []);
             }
         }
-        catch {
-            if (!silent && !cached)
-                setTrips([]);
+        catch (error) {
+            // A failed request is not an empty timetable. Keep the last known
+            // schedule (including cached data) and surface the load failure.
+            if (!silent || !cached) {
+                setToast({
+                    msg: error?.message || "Unable to load schedule. Please retry.",
+                    err: true
+                });
+            }
         }
         finally {
             setLoading(false);
