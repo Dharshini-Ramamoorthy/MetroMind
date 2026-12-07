@@ -15,6 +15,8 @@ import com.kce.kmrl.alert.integration.dto.CreateMaintenanceTicketRequest;
 import com.kce.kmrl.alert.integration.dto.MaintenanceTicketDto;
 import com.kce.kmrl.alert.repository.AlertRepository;
 import com.kce.kmrl.alert.repository.AuditLedgerRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.data.domain.Page;
@@ -32,6 +34,8 @@ import java.util.Objects;
 
 @Service
 public class AlertServiceImpl implements AlertService {
+
+    private static final Logger log = LoggerFactory.getLogger(AlertServiceImpl.class);
 
     private final AlertRepository alertRepository;
     private final AuditLedgerRepository ledgerRepository;
