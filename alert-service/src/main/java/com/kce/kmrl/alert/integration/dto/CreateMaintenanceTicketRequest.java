@@ -5,14 +5,16 @@ public class CreateMaintenanceTicketRequest {
     private String description;
     private String repairType;
     private String createdBy;
+    private String idempotencyKey;
 
     public CreateMaintenanceTicketRequest() {}
 
-    public CreateMaintenanceTicketRequest(String trainNumber, String description, String repairType, String createdBy) {
+    public CreateMaintenanceTicketRequest(String trainNumber, String description, String repairType, String createdBy, String idempotencyKey) {
         this.trainNumber = trainNumber;
         this.description = description;
         this.repairType = repairType;
         this.createdBy = createdBy;
+        this.idempotencyKey = idempotencyKey;
     }
 
     public String getTrainNumber() { return trainNumber; }
@@ -23,4 +25,6 @@ public class CreateMaintenanceTicketRequest {
     public void setRepairType(String repairType) { this.repairType = repairType; }
     public String getCreatedBy() { return createdBy; }
     public void setCreatedBy(String createdBy) { this.createdBy = createdBy; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
 }
