@@ -168,12 +168,13 @@ public class AlertServiceImpl implements AlertService {
         }
 
         Severity severity = alert.getSeverity();
-        String priority = severity == Severity.SEV3 ? "CRITICAL" : "HIGH";
+        // Maintenance requires a RepairType; a priority label alone is not a valid ticket request.
+        String repairType = severity == Severity.SEV3 ? "EMERGENCY" : "CORRECTIVE";
 
         CreateMaintenanceTicketRequest request = new CreateMaintenanceTicketRequest(
                 trainNumber,
                 "Automatic maintenance dispatch for alert " + alert.getId() + ": " + alert.getTitle(),
-                priority,
+                repairType,
                 operatorUserId
         );
 
