@@ -10,6 +10,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import org.springframework.data.domain.Page;
 import java.util.Map;
 
 @RestController
@@ -70,6 +71,14 @@ public class AlertController {
     @GetMapping("/ledger")
     public ResponseEntity<List<LedgerEntryResponse>> getLedger() {
         return ResponseEntity.ok(alertService.getLedger());
+    }
+
+    @PreAuthorize("hasAnyRole('OC','MDS','SADA')")
+    @GetMapping("/ledger/page")
+    public ResponseEntity<Page<LedgerEntryResponse>> getLedgerPage(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        return ResponseEntity.ok(alertService.getLedger(page, size));
     }
 
     private String role(Authentication authentication) {
