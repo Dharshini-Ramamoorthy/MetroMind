@@ -87,6 +87,8 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: prod
       SERVER_PORT: 8080
+      EUREKA_USER: ${EUREKA_USER:?Set EUREKA_USER in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FORECAST_SERVICE_URL: http://forecast-service:8002
@@ -115,6 +117,8 @@ services:
       SPRING_DATASOURCE_URL: jdbc:oracle:thin:@oracle-db:1521/FREEPDB1
       SPRING_DATASOURCE_USERNAME: ${ORACLE_USER:-system}
       SPRING_DATASOURCE_PASSWORD: ${ORACLE_PASSWORD:-admin}
+      EUREKA_USER: ${EUREKA_USER:?Set EUREKA_USER in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       APPROVER_SERVICE_URL: http://approver-service:8088
@@ -144,6 +148,8 @@ services:
     environment:
       SERVER_PORT: 8085
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_fleet_db?authSource=admin
+      EUREKA_USER: ${EUREKA_USER:?Set EUREKA_USER in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       MAINTENANCE_SERVICE_URL: http://maintenance-service:8084
@@ -170,6 +176,8 @@ services:
     environment:
       SERVER_PORT: 8084
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/maintenance_db?authSource=admin
+      EUREKA_USER: ${EUREKA_USER:?Set EUREKA_USER in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
@@ -194,6 +202,8 @@ services:
     environment:
       SERVER_PORT: 8086
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_schedule_db?authSource=admin
+      EUREKA_USER: ${EUREKA_USER:?Set EUREKA_USER in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
@@ -220,6 +230,8 @@ services:
     environment:
       SERVER_PORT: 8088
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/kmrl_approver_db?authSource=admin
+      EUREKA_USER: ${EUREKA_USER:?Set EUREKA_USER in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
@@ -244,6 +256,8 @@ services:
     environment:
       SERVER_PORT: 8082
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/alert_db?authSource=admin
+      EUREKA_USER: ${EUREKA_USER:?Set EUREKA_USER in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       FLEET_SERVICE_URL: http://fleet-service:8085
@@ -270,6 +284,8 @@ services:
     environment:
       SERVER_PORT: 8083
       SPRING_DATA_MONGODB_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-root}:${MONGO_INITDB_ROOT_PASSWORD:-example}@mongodb:27017/reports_db?authSource=admin
+      EUREKA_USER: ${EUREKA_USER:?Set EUREKA_USER in .env}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://${EUREKA_USER:?Set EUREKA_USER in .env}:${EUREKA_PASSWORD:?Set EUREKA_PASSWORD in .env}@eureka-server:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?Set GATEWAY_INTERNAL_SECRET in .env}
