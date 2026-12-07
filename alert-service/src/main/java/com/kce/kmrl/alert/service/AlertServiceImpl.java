@@ -16,6 +16,7 @@ import com.kce.kmrl.alert.integration.dto.MaintenanceTicketDto;
 import com.kce.kmrl.alert.repository.AlertRepository;
 import com.kce.kmrl.alert.repository.AuditLedgerRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -215,6 +216,62 @@ public class AlertServiceImpl implements AlertService {
         ledgerRepository.save(entry);
 
         return AlertResponse.from(updated);
+    }
+
+    @Scheduled(fixedDelayString = "${alert.isolation.reconcile-interval-ms:60000}")
+    public void reconcilePartialIsolations() {
+        for (AuditLedgerEntry partial : ledgerRepository.findByAction("ISOLATE_PARTIAL_FAILURE")) {
+            String reconciliationId = "ISOLATE_RECONCILED:" + partial.getIncidentId();
+            if (ledgerRepository.existsById(reconciliationId)) {
+                continue;
+            }
+            String trainId = detailValue(partial.getDetails(), "train");
+            if (trainId == null || trainId.isBlank()) {
+                log.warn("Cannot reconcile partial isolation for alert {} because the train id is missing.",
+                        partial.getIncidentId());
+                continue;
+            }
+            try {
+                fleetClient.updateTrainStatus(trainId, "IN_MAINTENANCE");
+                Alert source = alertRepository.findById(partial.getIncidentId()).orElseGet(() -> {
+                    Alert placeholder = new Alert();
+                    placeholder.setId(partial.getIncidentId());
+                    placeholder.setSeverity(partial.getSeverity());
+                    return placeholder;
+                });
+                AuditLedgerEntry reconciled = buildLedgerEntry(
+                        source,
+                        "ISOLATE_RECONCILED",
+                        "alert-service",
+                        "SYSTEM",
+                        "train=" + trainId + ";sourceLedger=" + partial.getId()
+                                + ";fleetStatus=IN_MAINTENANCE");
+                reconciled.setId(reconciliationId);
+                try {
+                    ledgerRepository.insert(reconciled);
+                } catch (org.springframework.dao.DuplicateKeyException anotherInstanceCompleted) {
+                    log.debug("Partial isolation for alert {} was reconciled by another instance.",
+                            partial.getIncidentId());
+                }
+            } catch (RuntimeException reconciliationFailure) {
+                log.warn("Partial isolation reconciliation remains pending for alert {} / train {}: {}",
+                        partial.getIncidentId(), trainId, reconciliationFailure.getMessage());
+            }
+        }
+    }
+
+    private String detailValue(String details, String key) {
+        if (details == null || key == null) {
+            return null;
+        }
+        String prefix = key + "=";
+        for (String part : details.split(";")) {
+            String value = part.trim();
+            if (value.startsWith(prefix)) {
+                return value.substring(prefix.length()).trim();
+            }
+        }
+        return null;
     }
 
     private String resolveTrainId(Alert alert) {
