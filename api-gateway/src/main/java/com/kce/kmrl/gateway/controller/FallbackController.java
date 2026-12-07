@@ -2,11 +2,8 @@ package com.kce.kmrl.gateway.controller;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PatchMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -15,92 +12,47 @@ import java.util.Map;
 @RequestMapping("/fallback")
 public class FallbackController {
 
-    @GetMapping("/user-service")
-    public ResponseEntity<?> userServiceGetFallback() {
+    @RequestMapping(value = "/user-service", method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
+    public ResponseEntity<Map<String, Object>> userServiceFallback() {
         return unavailable("User service");
     }
 
-    @PostMapping("/user-service")
-    public ResponseEntity<?> userServicePostFallback() {
-        return unavailable("User service");
-    }
-
-    @GetMapping("/fleet-service")
-    public ResponseEntity<?> fleetServiceGetFallback() {
+    @RequestMapping(value = "/fleet-service", method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
+    public ResponseEntity<Map<String, Object>> fleetServiceFallback() {
         return unavailable("Fleet service");
     }
 
-    @PostMapping("/fleet-service")
-    public ResponseEntity<?> fleetServicePostFallback() {
-        return unavailable("Fleet service");
-    }
-
-    @PutMapping("/fleet-service")
-    public ResponseEntity<?> fleetServicePutFallback() {
-        return unavailable("Fleet service");
-    }
-
-    @GetMapping("/schedule-service")
-    public ResponseEntity<?> scheduleServiceGetFallback() {
+    @RequestMapping(value = "/schedule-service", method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
+    public ResponseEntity<Map<String, Object>> scheduleServiceFallback() {
         return unavailable("Schedule service");
     }
 
-    @PostMapping("/schedule-service")
-    public ResponseEntity<?> scheduleServicePostFallback() {
-        return unavailable("Schedule service");
-    }
-
-    @GetMapping("/maintenance-service")
-    public ResponseEntity<?> maintenanceServiceGetFallback() {
+    @RequestMapping(value = "/maintenance-service", method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
+    public ResponseEntity<Map<String, Object>> maintenanceServiceFallback() {
         return unavailable("Maintenance service");
     }
 
-    @PostMapping("/maintenance-service")
-    public ResponseEntity<?> maintenanceServicePostFallback() {
-        return unavailable("Maintenance service");
-    }
-
-    @PutMapping("/maintenance-service")
-    public ResponseEntity<?> maintenanceServicePutFallback() {
-        return unavailable("Maintenance service");
-    }
-
-    @GetMapping("/alert-service")
-    public ResponseEntity<?> alertServiceGetFallback() {
+    @RequestMapping(value = "/alert-service", method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
+    public ResponseEntity<Map<String, Object>> alertServiceFallback() {
         return unavailable("Alert service");
     }
 
-    @PostMapping("/alert-service")
-    public ResponseEntity<?> alertServicePostFallback() {
-        return unavailable("Alert service");
-    }
-
-    @GetMapping("/report-service")
-    public ResponseEntity<?> reportServiceGetFallback() {
+    @RequestMapping(value = "/report-service", method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
+    public ResponseEntity<Map<String, Object>> reportServiceFallback() {
         return unavailable("Report service");
     }
 
-    @PostMapping("/report-service")
-    public ResponseEntity<?> reportServicePostFallback() {
-        return unavailable("Report service");
-    }
-
-    @PatchMapping("/report-service")
-    public ResponseEntity<?> reportServicePatchFallback() {
-        return unavailable("Report service");
-    }
-
-    @GetMapping("/approver-service")
-    public ResponseEntity<?> approverServiceGetFallback() {
+    @RequestMapping(value = "/approver-service", method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
+    public ResponseEntity<Map<String, Object>> approverServiceFallback() {
         return unavailable("Approver service");
     }
 
-    @PostMapping("/approver-service")
-    public ResponseEntity<?> approverServicePostFallback() {
-        return unavailable("Approver service");
+    @RequestMapping(value = "/forecast-service", method = {RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
+    public ResponseEntity<Map<String, Object>> forecastServiceFallback() {
+        return unavailable("Forecast service");
     }
 
-    private ResponseEntity<?> unavailable(String serviceName) {
+    private ResponseEntity<Map<String, Object>> unavailable(String serviceName) {
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
                 "message", serviceName + " is temporarily unavailable. Please try again in a moment.",
                 "status", 503
