@@ -47,6 +47,18 @@ public class RuleEngineLeaseService {
         }
     }
 
+    public boolean renew(String name, Duration leaseDuration) {
+        Instant now = Instant.now();
+        Query ownedLease = Query.query(Criteria.where("_id").is(name).and("owner").is(owner));
+        Update update = new Update().set("expiresAt", now.plus(leaseDuration));
+        return mongoTemplate.updateFirst(ownedLease, update, RuleEngineLease.class).getModifiedCount() > 0;
+    }
+
+    public void release(String name) {
+        Query ownedLease = Query.query(Criteria.where("_id").is(name).and("owner").is(owner));
+        mongoTemplate.remove(ownedLease, RuleEngineLease.class);
+    }
+
     public String getOwner() {
         return owner;
     }
