@@ -94,17 +94,38 @@ public class AlertServiceImpl implements AlertService {
 
     @Override
     public LedgerEntryResponse clearAlert(String alertId, String operatorUserId, String operatorRole) {
+        String clearLedgerId = "CLEAR:" + alertId;
+        Optional<Alert> existingAlert = alertRepository.findById(alertId);
+        if (existingAlert.isEmpty()) {
+            AuditLedgerEntry completed = ledgerRepository.findById(clearLedgerId).orElse(null);
+            if (completed != null
+                    && Objects.equals(completed.getOperatorId(), operatorUserId)
+                    && Objects.equals(completed.getOperatorRole(), operatorRole)) {
+                return LedgerEntryResponse.from(completed);
+            }
+            throw new AlertNotFoundException(alertId);
+        }
+
         Alert alert = findVisibleAlert(alertId, operatorRole, operatorUserId);
+        AuditLedgerEntry saved = ledgerRepository.findById(clearLedgerId).orElse(null);
+        if (saved == null) {
+            AuditLedgerEntry entry = buildLedgerEntry(
+                    alert,
+                    "CLEAR",
+                    operatorUserId,
+                    operatorRole,
+                    null
+            );
+            entry.setId(clearLedgerId);
+            try {
+                saved = ledgerRepository.insert(entry);
+            } catch (org.springframework.dao.DuplicateKeyException concurrentClear) {
+                saved = ledgerRepository.findById(clearLedgerId).orElseThrow(() -> concurrentClear);
+            }
+        }
 
-        AuditLedgerEntry entry = buildLedgerEntry(
-                alert,
-                "CLEAR",
-                operatorUserId,
-                operatorRole,
-                null
-        );
-
-        AuditLedgerEntry saved = ledgerRepository.save(entry);
+        // Keep the alert until its audit record exists. If deletion fails, a retry
+        // reuses the same ledger id and completes the deletion without duplicate rows.
         publisher.suppressLevel(alertId);
         alertRepository.deleteById(alertId);
         return LedgerEntryResponse.from(saved);
