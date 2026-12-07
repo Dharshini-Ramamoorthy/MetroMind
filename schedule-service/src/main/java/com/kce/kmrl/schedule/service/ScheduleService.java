@@ -1396,14 +1396,20 @@ public class ScheduleService {
             throw new DependentServiceUnavailableException(
                     "Maintenance service is unavailable; cannot verify train maintenance status for " + serviceDate + ".");
         }
-        Set<String> blockedForServiceDate = maintResult.getActiveTrainIds();
+        Set<String> blockedForServiceDate = maintResult.getActiveTrainIds() == null
+                ? Collections.emptySet()
+                : maintResult.getActiveTrainIds().stream()
+                        .filter(Objects::nonNull)
+                        .map(id -> id.trim().toUpperCase(Locale.ROOT))
+                        .collect(Collectors.toSet());
 
         List<TrainAssetDto> candidatePool = (rawFleet != null ? rawFleet : new ArrayList<TrainAssetDto>()).stream()
-                .filter(tr -> tr != null && tr.getId() != null)
-                .filter(tr -> !"IN_MAINTENANCE".equalsIgnoreCase(tr.getStatus()))
+                .filter(tr -> tr != null && tr.getId() != null && !tr.getId().isBlank())
+                .filter(tr -> "IN_SERVICE".equalsIgnoreCase(tr.getStatus())
+                        || "STANDBY".equalsIgnoreCase(tr.getStatus()))
                 .filter(tr -> {
-                    String tid = tr.getId().trim().toUpperCase();
-                    String tnum = tr.getTrainNumber() != null ? tr.getTrainNumber().trim().toUpperCase() : "";
+                    String tid = tr.getId().trim().toUpperCase(Locale.ROOT);
+                    String tnum = tr.getTrainNumber() != null ? tr.getTrainNumber().trim().toUpperCase(Locale.ROOT) : "";
                     boolean isBlocked = blockedForServiceDate.contains(tid) || blockedForServiceDate.contains(tnum);
                     if (isBlocked) {
                         log.info("Train {} excluded from candidate pool for date {} because of scheduled/active maintenance.",
