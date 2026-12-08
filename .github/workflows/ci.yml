@@ -1,5 +1,8 @@
 name: MetroMind CI
 
+env:
+  EMAIL_OUTBOX_ENCRYPTION_KEY: ci-only-email-outbox-key-not-for-production
+
 on:
   push:
     branches: [ main, 'fix/**' ]
