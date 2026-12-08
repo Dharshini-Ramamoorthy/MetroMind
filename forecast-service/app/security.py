@@ -10,7 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 log = logging.getLogger("forecast-service.security")
 
-VALID_ROLES = {"OC", "MDS", "SADA", "SYSTEM"}
+VALID_ROLES = {"ADMIN", "OC", "MDS", "SADA", "SYSTEM"}
 GATEWAY_INTERNAL_SECRET = os.environ.get("GATEWAY_INTERNAL_SECRET", "")
 
 
