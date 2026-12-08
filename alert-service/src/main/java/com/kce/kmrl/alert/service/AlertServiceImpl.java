@@ -122,7 +122,7 @@ public class AlertServiceImpl implements AlertService {
                     operatorRole,
                     null
             );
-            entry.setId(clearLedgerId);
+            entry.setMongoId(clearLedgerId);
             try {
                 saved = ledgerRepository.insert(entry);
             } catch (org.springframework.dao.DuplicateKeyException concurrentClear) {
@@ -248,9 +248,9 @@ public class AlertServiceImpl implements AlertService {
                         "ISOLATE_RECONCILED",
                         "alert-service",
                         "SYSTEM",
-                        "train=" + trainId + ";sourceLedger=" + partial.getId()
+                        "train=" + trainId + ";sourceLedger=" + partial.getMongoId()
                                 + ";fleetStatus=IN_MAINTENANCE");
-                reconciled.setId(reconciliationId);
+                reconciled.setMongoId(reconciliationId);
                 try {
                     ledgerRepository.insert(reconciled);
                 } catch (org.springframework.dao.DuplicateKeyException anotherInstanceCompleted) {
