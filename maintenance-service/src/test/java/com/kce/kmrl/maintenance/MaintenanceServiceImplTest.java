@@ -192,7 +192,7 @@ class MaintenanceServiceImplTest {
         @Test
         void rejectsCreation_whenUnresolvedTicketExists() {
             Maintenance existing = buildTicket("existing", "KMRL-200", MaintenanceStatus.IN_PROGRESS);
-            when(repository.findByTrainNumber("KMRL-200")).thenReturn(List.of(existing));
+            when(repository.findByTrainNumberIgnoreCase("KMRL-200")).thenReturn(List.of(existing));
 
             CreateTicketRequest req = new CreateTicketRequest();
             req.setTrainNumber("KMRL-200");
@@ -208,7 +208,7 @@ class MaintenanceServiceImplTest {
             Maintenance existing = buildTicketWithRepairType(
                     "rc-existing", "KMRL-201", MaintenanceStatus.SCHEDULED, RepairType.ROUTINE_CHECK);
             existing.setTrainPulled(false);
-            when(repository.findByTrainNumber("KMRL-201")).thenReturn(List.of(existing));
+            when(repository.findByTrainNumberIgnoreCase("KMRL-201")).thenReturn(List.of(existing));
 
             CreateTicketRequest req = new CreateTicketRequest();
             req.setTrainNumber("KMRL-201");
@@ -400,29 +400,24 @@ class MaintenanceServiceImplTest {
         }
 
         @Test
-        void allowsDeletionOfScheduledRoutineCheck() {
+        void rejectsDeletionOfScheduledRoutineCheck() {
             Maintenance ticket = buildTicketWithRepairType(
                     "del-sched", "KMRL-701", MaintenanceStatus.SCHEDULED, RepairType.ROUTINE_CHECK);
             ticket.setTrainPulled(false);
             when(repository.findById("del-sched")).thenReturn(Optional.of(ticket));
-            when(repository.findByTrainNumber("KMRL-701")).thenReturn(List.of());
 
-            assertDoesNotThrow(() -> service.deleteTicket("del-sched"));
-            Mockito.verify(repository).deleteById("del-sched");
+            assertThrows(InvalidRequestException.class, () -> service.deleteTicket("del-sched"));
+            Mockito.verify(repository, never()).deleteById("del-sched");
         }
 
         @Test
-        void allowsDeletionOfInProgressTicket() {
-            mockServer.expect(manyTimes(), requestTo("http://fleet-service/api/v1/fleet/KMRL-702/status"))
-                    .andExpect(method(HttpMethod.PUT))
-                    .andRespond(withSuccess());
+        void rejectsDeletionOfInProgressTicket() {
             Maintenance ticket = buildTicket("del-ip", "KMRL-702", MaintenanceStatus.IN_PROGRESS);
             ticket.setTrainPulled(true);
             when(repository.findById("del-ip")).thenReturn(Optional.of(ticket));
-            when(repository.findByTrainNumber("KMRL-702")).thenReturn(List.of());
 
-            assertDoesNotThrow(() -> service.deleteTicket("del-ip"));
-            Mockito.verify(repository).deleteById("del-ip");
+            assertThrows(InvalidRequestException.class, () -> service.deleteTicket("del-ip"));
+            Mockito.verify(repository, never()).deleteById("del-ip");
         }
 
         @Test
@@ -714,22 +709,14 @@ class MaintenanceServiceImplTest {
         }
 
         @Test
-        void deleteTicket_preservesCancelledAuditAndThrows503_whenFleetRestoreFails() {
+        void deleteTicket_rejectsActiveTicketWithoutAttemptingFleetRestore() {
             Maintenance ticket = buildTicket("del-fail", "KMRL-807", MaintenanceStatus.IN_PROGRESS);
             ticket.setTrainPulled(true);
             when(repository.findById("del-fail")).thenReturn(Optional.of(ticket));
-            when(repository.findByTrainNumber("KMRL-807")).thenReturn(List.of(ticket));
-            when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
 
-            mockServer.expect(requestTo("http://fleet-service/api/v1/fleet/KMRL-807/status"))
-                    .andExpect(method(HttpMethod.PUT))
-                    .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
-
-            assertThrows(DependentServiceUnavailableException.class, () -> service.deleteTicket("del-fail"));
+            assertThrows(InvalidRequestException.class, () -> service.deleteTicket("del-fail"));
             verify(repository, never()).deleteById("del-fail");
-            assertEquals(MaintenanceStatus.CANCELLED, ticket.getStatus());
-            assertTrue(ticket.isFleetStatusSyncFailed());
-            assertEquals("STANDBY", ticket.getPendingFleetStatus());
+            verify(repository, never()).save(any());
             mockServer.verify();
         }
 
