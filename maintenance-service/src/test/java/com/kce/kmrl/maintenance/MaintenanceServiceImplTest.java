@@ -62,7 +62,7 @@ class MaintenanceServiceImplTest {
         mongoTemplate = Mockito.mock(MongoTemplate.class);
         RestClient.Builder restClientBuilder = RestClient.builder();
         mockServer = MockRestServiceServer.bindTo(restClientBuilder).ignoreExpectOrder(true).build();
-        service = new MaintenanceServiceImpl(repository, restClientBuilder, cofUploadDir.toString(), "", mongoTemplate);
+        service = new MaintenanceServiceImpl(repository, restClientBuilder, cofUploadDir.toString(), "test-gateway-secret", mongoTemplate);
     }
 
     private void stubFleetVerifyOk(String trainNumber) {
