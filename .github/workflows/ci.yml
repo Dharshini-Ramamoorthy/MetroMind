@@ -2,6 +2,12 @@ name: MetroMind CI
 
 env:
   EMAIL_OUTBOX_ENCRYPTION_KEY: ci-only-email-outbox-key-not-for-production
+  GATEWAY_INTERNAL_SECRET: ci-only-gateway-secret
+  JWT_SECRET: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+  EUREKA_USER: ci-user
+  EUREKA_PASSWORD: ci-password
+  ADMIN_PASSWORD: ci-only-admin-password
+  SPRING_DATA_MONGODB_URI: mongodb://localhost:27017/metromind_ci
 
 on:
   push:
@@ -14,6 +20,11 @@ jobs:
   java-services:
     name: Build & Test Java Services
     runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
     strategy:
       fail-fast: false
       matrix:
