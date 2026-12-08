@@ -15,7 +15,6 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -46,8 +45,7 @@ class FleetControllerSecurityAndValidationTest {
 
     @Test
     void gatewayFilterRejectsMissingOrInvalidSecretAndInvalidRole() throws Exception {
-        GatewayHeaderAuthenticationFilter filter = new GatewayHeaderAuthenticationFilter();
-        ReflectionTestUtils.setField(filter, "gatewaySecret", "expected-secret");
+        GatewayHeaderAuthenticationFilter filter = new GatewayHeaderAuthenticationFilter("expected-secret");
         FilterChain chain = mock(FilterChain.class);
 
         MockHttpServletRequest wrongSecret = new MockHttpServletRequest("GET", "/api/v1/fleet/summary");
