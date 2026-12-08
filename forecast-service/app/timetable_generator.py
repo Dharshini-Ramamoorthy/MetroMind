@@ -76,7 +76,14 @@ def generate_daily_trip_proposals(service_date: str, weather: str = "Clear",
         corridor = predict_corridor_demand(weather, slot_dt, is_holiday, special_event)
         peak_demand = max(corridor.values())
         rec = demand_to_schedule(
-            peak_demand,\n            weather,\n            incident,\n            day_of_week=slot_dt.weekday(),\n            is_holiday=is_holiday,\n            special_event=special_event,\n            corridor_demand=corridor,\n        )
+            peak_demand,
+            weather,
+            incident,
+            day_of_week=slot_dt.weekday(),
+            is_holiday=is_holiday,
+            special_event=special_event,
+            corridor_demand=corridor,
+        )
 
         headway_seconds = max(MIN_HEADWAY_SECONDS, rec["recommended_headway_seconds"])
 
