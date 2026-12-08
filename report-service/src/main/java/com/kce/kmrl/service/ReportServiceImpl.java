@@ -114,11 +114,11 @@ public class ReportServiceImpl implements ReportService {
         byte[] pdf = report.getPdfContent();
         if (pdf == null) {
             pdf = pdfGenerator.generate(report, null);
-            validatePdfSize(pdf);
             report.setPdfContent(pdf);
             report.setFileSize(formatFileSize(pdf.length));
             repository.save(report);
         }
+        validatePdfSize(pdf);
         return new ReportDownload(report.getTitle(), pdf);
     }
 
