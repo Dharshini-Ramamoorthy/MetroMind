@@ -34,7 +34,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.predict import (
@@ -69,6 +69,18 @@ app = FastAPI(
 app.add_middleware(GatewayHeaderAuthenticationMiddleware)
 
 KOLKATA_TZ = ZoneInfo("Asia/Kolkata")
+
+ACTUAL_RIDERSHIP_ALLOWED_ROLES = {"OC", "SADA"}
+
+
+def _require_actual_ridership_role(request: Request) -> None:
+    """Only Operational Controllers and Schedule Analysts may access actual ridership data."""
+    role = getattr(request.state, "user_role", None)
+    if role not in ACTUAL_RIDERSHIP_ALLOWED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Only OC and SADA roles may access actual ridership data",
+        )
 
 def _to_kolkata_time(value: datetime) -> datetime:
     """Interpret naive API timestamps as Kolkata local time and normalize aware values."""
@@ -123,7 +135,8 @@ def health():
     }
 
 @app.post("/api/v1/forecast/actuals", response_model=ActualsSubmitResponse)
-def submit_actual_ridership(record: ActualRidershipRecord):
+def submit_actual_ridership(record: ActualRidershipRecord, request: Request):
+    _require_actual_ridership_role(request)
     """
     Record ONE real, observed ridership figure — a real number for a real
     day, however you have it right now (manual entry today, AFC gate export
@@ -154,13 +167,15 @@ def submit_actual_ridership(record: ActualRidershipRecord):
     return ActualsSubmitResponse(id=inserted_id, total_actuals_recorded=total)
 
 @app.get("/api/v1/forecast/actuals/count")
-def get_actuals_count():
+def get_actuals_count(request: Request):
+    _require_actual_ridership_role(request)
     """How many real rows have been recorded so far — a quick sanity
     check / progress tracker toward having enough real data to retrain on."""
     return {"total_actuals_recorded": count_actuals()}
 
 @app.get("/api/v1/forecast/actuals/recent")
-def get_recent_actual_records(limit: int = Query(50, ge=1, le=500)):
+def get_recent_actual_records(request: Request, limit: int = Query(50, ge=1, le=500)):
+    _require_actual_ridership_role(request)
     return {"records": get_recent_actuals(limit)}
 
 @app.get("/api/v1/forecast/demand", response_model=DemandResponse)
