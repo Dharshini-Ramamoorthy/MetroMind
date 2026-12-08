@@ -1,5 +1,9 @@
 name: MetroMind CI
 
+concurrency:
+  group: metromind-ci
+  cancel-in-progress: true
+
 env:
   EMAIL_OUTBOX_ENCRYPTION_KEY: ci-only-email-outbox-key-not-for-production
   GATEWAY_INTERNAL_SECRET: ci-only-gateway-secret
