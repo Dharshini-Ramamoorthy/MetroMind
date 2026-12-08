@@ -25,7 +25,7 @@ public class EmailOutboxCrypto {
     private final SecretKeySpec key;
     private final SecureRandom secureRandom = new SecureRandom();
 
-    public EmailOutboxCrypto(ObjectMapper objectMapper, @Value("${app.jwt.secret}") String secret) {
+    public EmailOutboxCrypto(ObjectMapper objectMapper, @Value("${app.email-outbox.encryption-key}") String secret) {
         this.objectMapper = objectMapper;
         try {
             byte[] keyBytes = MessageDigest.getInstance("SHA-256")
