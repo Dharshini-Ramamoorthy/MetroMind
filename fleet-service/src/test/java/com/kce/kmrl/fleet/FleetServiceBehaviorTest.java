@@ -21,6 +21,7 @@ import com.kce.kmrl.fleet.service.NightYardEnforcer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -94,6 +95,7 @@ class FleetServiceBehaviorTest {
     @Test
     void demoSeederSkipsWhenDisabledAndPreservesExistingWhenForceFalse() {
         DataInitializerService seeder = new DataInitializerService(trainRepository, ledgerRepository, properties);
+        ReflectionTestUtils.setField(seeder, "activeProfiles", "test");
 
         properties.getSeed().setEnabled(false);
         seeder.run();
