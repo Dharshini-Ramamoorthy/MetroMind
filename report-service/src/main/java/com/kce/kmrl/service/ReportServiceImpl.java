@@ -19,6 +19,8 @@ import java.util.List;
 @Service
 public class ReportServiceImpl implements ReportService {
 
+    private static final int MAX_PDF_BYTES = 8 * 1024 * 1024;
+
     private final ReportRepository repository;
     private final ReportGenerationService generationService;
     private final ReportPdfGenerator pdfGenerator;
@@ -51,7 +53,7 @@ public class ReportServiceImpl implements ReportService {
 
     @Override
     public ReportResponse getReportById(String id) {
-        Report report = repository.findById(id)
+        Report report = repository.findByIdWithoutPdf(id)
             .orElseThrow(() -> new ReportNotFoundException(id));
         return toResponse(report);
     }
@@ -83,6 +85,7 @@ public class ReportServiceImpl implements ReportService {
 
         try {
             byte[] pdf = pdfGenerator.generate(saved, live);
+            validatePdfSize(pdf);
             saved.setPdfContent(pdf);
             saved.setFileSize(formatFileSize(pdf.length));
             saved.setStatus(ReportStatus.FINAL);
@@ -105,27 +108,13 @@ public class ReportServiceImpl implements ReportService {
     }
 
     @Override
-    public byte[] getReportPdf(String id) {
-        Report report = repository.findById(id)
-            .orElseThrow(() -> new ReportNotFoundException(id));
-        if (report.getPdfContent() == null) {
-
-            byte[] pdf = pdfGenerator.generate(report, null);
-            report.setPdfContent(pdf);
-            report.setFileSize(formatFileSize(pdf.length));
-            repository.save(report);
-            return pdf;
-        }
-        return report.getPdfContent();
-    }
-
-    @Override
     public ReportDownload downloadReport(String id) {
         Report report = repository.findById(id)
             .orElseThrow(() -> new ReportNotFoundException(id));
         byte[] pdf = report.getPdfContent();
         if (pdf == null) {
             pdf = pdfGenerator.generate(report, null);
+            validatePdfSize(pdf);
             report.setPdfContent(pdf);
             report.setFileSize(formatFileSize(pdf.length));
             repository.save(report);
@@ -158,6 +147,12 @@ public class ReportServiceImpl implements ReportService {
 
         Report updated = repository.save(report);
         return toResponse(updated);
+    }
+
+    private void validatePdfSize(byte[] pdf) {
+        if (pdf.length > MAX_PDF_BYTES) {
+            throw new IllegalStateException("Generated PDF exceeds the 8 MB report storage limit.");
+        }
     }
 
     private String defaultTitle(ReportCategory category) {
