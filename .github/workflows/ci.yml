@@ -2,9 +2,10 @@ name: MetroMind CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'fix/**' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   java-services:
@@ -42,7 +43,7 @@ jobs:
         # --no-transfer-progress: suppress download progress spam
         # Surefire argLine for Mockito inline mocking on JDK 17+ is configured
         # in service pom.xml <maven-surefire-plugin> where needed.
-        run: ./mvnw -B --no-transfer-progress test || ./mvnw -B --no-transfer-progress test
+        run: ./mvnw -B --no-transfer-progress clean verify
 
   alert-service:
     name: Build & Test Alert Service (MongoDB)
@@ -73,7 +74,7 @@ jobs:
 
       - name: Build and test alert-service
         working-directory: alert-service
-        run: ./mvnw -B --no-transfer-progress test || ./mvnw -B --no-transfer-progress test
+        run: ./mvnw -B --no-transfer-progress clean verify
 
   forecast-service:
     name: Test Python Forecast Service
