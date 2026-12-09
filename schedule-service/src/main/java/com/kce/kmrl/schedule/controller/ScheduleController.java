@@ -50,7 +50,8 @@ public class ScheduleController {
         String callerRole = authentication != null
                 ? authentication.getAuthorities().stream().findFirst().map(Object::toString).orElse("")
                 : "";
-        return ResponseEntity.ok(service.proposeTrip(request, callerRole));
+        String callerUserId = authentication != null ? authentication.getName() : "unknown";
+        return ResponseEntity.ok(service.proposeTrip(request, callerRole, callerUserId));
     }
 
     @GetMapping("/trips/date/{serviceDate}")
@@ -72,7 +73,8 @@ public class ScheduleController {
         String callerRole = authentication != null
                 ? authentication.getAuthorities().stream().findFirst().map(Object::toString).orElse("")
                 : "";
-        return ResponseEntity.ok(service.adjustTrip(tripId, request, callerRole));
+        String callerUserId = authentication != null ? authentication.getName() : "unknown";
+        return ResponseEntity.ok(service.adjustTrip(tripId, request, callerRole, callerUserId));
     }
 
     @PreAuthorize("hasRole('SYSTEM')")
