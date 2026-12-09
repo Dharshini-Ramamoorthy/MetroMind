@@ -593,6 +593,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             deleteCofFileQuietly(storedFileName);
             ticket.setStatus(MaintenanceStatus.IN_PROGRESS);
             ticket.setCofSubmittedBy(null);
+            ticket.setCofSubmittedByUserId(null);
             ticket.setCofSubmittedAt(null);
             ticket.setCofDocumentStoredFileName(null);
             ticket.setCofDocumentOriginalFileName(null);
