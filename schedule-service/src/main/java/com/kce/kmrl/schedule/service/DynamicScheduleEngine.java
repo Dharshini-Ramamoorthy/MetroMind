@@ -223,7 +223,7 @@ public class DynamicScheduleEngine {
         if (hasText(trainId)) {
             boolean available = false;
             try {
-                available = fleetClient.checkTrainAvailability(trainId, trip.getStartTime(), trip.getEndTime());
+                available = fleetClient.checkTrainAvailability(trainId, trip.getStartTime(), trip.getEndTime(), trip.getId(), trip.getServiceDate());
             } catch (Exception e) {
                 log.warn("Could not check train availability before dispatch: {}", e.getMessage());
             }
@@ -453,7 +453,7 @@ public class DynamicScheduleEngine {
 
     private boolean isCandidateSafeForTrip(TrainAssetDto candidate, ScheduleTrip trip, List<ScheduleTrip> dayTrips) {
         if (TimeUtil.today().equals(trip.getServiceDate())) {
-            boolean available = fleetClient.checkTrainAvailability(candidate.getId(), trip.getStartTime(), trip.getEndTime());
+            boolean available = fleetClient.checkTrainAvailability(candidate.getId(), trip.getStartTime(), trip.getEndTime(), trip.getId(), trip.getServiceDate());
             if (!available) {
                 return false;
             }

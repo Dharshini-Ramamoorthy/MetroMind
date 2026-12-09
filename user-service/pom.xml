@@ -58,10 +58,11 @@
             <artifactId>spring-boot-starter-mail</artifactId>
         </dependency>
 
-        <!-- Oracle JDBC driver (matches oracle.jdbc.OracleDriver in application.properties) -->
+        <!-- Oracle JDBC driver -->
         <dependency>
             <groupId>com.oracle.database.jdbc</groupId>
             <artifactId>ojdbc11</artifactId>
+            <version>23.26.4.0.0</version>
         </dependency>
 
         <!-- JWT (io.jsonwebtoken.* usage in JwtUtils) -->

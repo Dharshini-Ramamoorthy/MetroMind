@@ -175,6 +175,14 @@ public class FleetService {
      * in Asia/Kolkata.
      */
     public boolean isTrainAvailable(String trainId, String start, String end) {
+        return isTrainAvailable(trainId, start, end, null, null);
+    }
+
+    public boolean isTrainAvailable(String trainId, String start, String end, String excludeTripId) {
+        return isTrainAvailable(trainId, start, end, excludeTripId, null);
+    }
+
+    public boolean isTrainAvailable(String trainId, String start, String end, String excludeTripId, String serviceDate) {
         ParsedTimePoint startPoint = parseTimePoint(start, "start");
         ParsedTimePoint endPoint = parseTimePoint(end, "end");
 
@@ -196,13 +204,19 @@ public class FleetService {
                 throw new InvalidRequestException("Availability window cannot span more than 7 days.");
             }
         } else {
-            if (endPoint.minutesOfDay <= startPoint.minutesOfDay) {
+            if (serviceDate != null && !serviceDate.isBlank()) {
+                LocalDate date = LocalDate.parse(serviceDate);
+                reqStartDateTime = date.atStartOfDay().plusMinutes(startPoint.minutesOfDay);
+                reqEndDateTime = date.atStartOfDay().plusMinutes(endPoint.minutesOfDay);
+            } else {
+                if (endPoint.minutesOfDay <= startPoint.minutesOfDay) {
                 throw new InvalidRequestException(
                         "Availability end time must be after start time (use ISO date-times for cross-midnight windows).");
             }
-            LocalDate today = LocalDate.now(KOLKATA);
-            reqStartDateTime = today.atStartOfDay().plusMinutes(startPoint.minutesOfDay);
-            reqEndDateTime = today.atStartOfDay().plusMinutes(endPoint.minutesOfDay);
+                LocalDate today = LocalDate.now(KOLKATA);
+                reqStartDateTime = today.atStartOfDay().plusMinutes(startPoint.minutesOfDay);
+                reqEndDateTime = today.atStartOfDay().plusMinutes(endPoint.minutesOfDay);
+            }
         }
 
         TrainAsset train = resolveTrainByIdOrNumber(trainId);
@@ -227,7 +241,7 @@ public class FleetService {
                         trainId, d);
                 return false;
             }
-            if (hasOverlappingTrip(tripsResult.getTrips(), train, d, reqStartDateTime, reqEndDateTime)) {
+            if (hasOverlappingTrip(tripsResult.getTrips(), train, d, reqStartDateTime, reqEndDateTime, excludeTripId)) {
                 return false;
             }
         }
@@ -235,9 +249,11 @@ public class FleetService {
     }
 
     private boolean hasOverlappingTrip(List<ScheduleTripDto> trips, TrainAsset train, LocalDate tripDate,
-                                       LocalDateTime reqStart, LocalDateTime reqEnd) {
+                                       LocalDateTime reqStart, LocalDateTime reqEnd, String excludeTripId) {
         for (ScheduleTripDto trip : trips) {
-            if (trip == null || !isTripAssignedToTrain(trip, train)) {
+            if (trip == null
+                    || (excludeTripId != null && excludeTripId.equals(trip.getId()))
+                    || !isTripAssignedToTrain(trip, train)) {
                 continue;
             }
             String status = trip.getStatus() != null ? trip.getStatus().trim().toUpperCase(Locale.ROOT) : "";

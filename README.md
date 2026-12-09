@@ -66,7 +66,7 @@ MetroMind/
    ```bash
    docker compose up -d --build
    ```
-3. Access the UI at `http://localhost:5173` (or `http://localhost:80`) and API Gateway at `http://localhost:8080`.
+3. Access the UI at `http://localhost:5173` (or `http://localhost:80`) and API Gateway at `http://localhost:8090`.
 
 ### Option 2: Running Individual Services Locally
 

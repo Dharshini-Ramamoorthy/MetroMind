@@ -112,9 +112,8 @@ public class TrainAssignmentService {
             boolean isToday = com.kce.kmrl.schedule.util.TimeUtil.today().equals(sDate);
             boolean available;
             if (isToday) {
-                available = availabilityCache.get().computeIfAbsent(train.getId(), tid ->
-                    fleetClient.checkTrainAvailability(tid, trip.getStartTime(), trip.getEndTime())
-                );
+                available = fleetClient.checkTrainAvailability(
+                        train.getId(), trip.getStartTime(), trip.getEndTime(), trip.getId());
             } else {
                 available = train.getStatus() == null || !"IN_MAINTENANCE".equalsIgnoreCase(train.getStatus());
             }

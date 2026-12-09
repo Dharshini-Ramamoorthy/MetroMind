@@ -111,27 +111,49 @@ public class UserServiceImpl implements UserService {
             throw new RuntimeException(UserConstants.ERR_EMAIL_TAKEN);
         }
 
-        Optional<PendingRegistration> existingOpt = pendingRegistrationRepository.findByUsernameAndStatus(username, RegistrationStatus.PENDING);
+        Optional<PendingRegistration> existingOpt = pendingRegistrationRepository.findByUsername(username);
         if (existingOpt.isEmpty()) {
-            existingOpt = pendingRegistrationRepository.findByEmailAndStatus(email, RegistrationStatus.PENDING);
+            existingOpt = pendingRegistrationRepository.findByEmail(email);
         }
 
         if (existingOpt.isPresent()) {
             PendingRegistration existing = existingOpt.get();
-            if (existing.getApprovalTaskId() == null || "SUBMISSION_FAILED".equals(existing.getApprovalTaskId())) {
-                log.info("Pending registration for {} previously failed submission. Resubmitting approval task...", username);
+
+            if (!existing.getUsername().equalsIgnoreCase(username)) {
+                throw new RuntimeException(UserConstants.ERR_USERNAME_TAKEN);
+            }
+            if (!existing.getEmail().equalsIgnoreCase(email)) {
+                throw new RuntimeException(UserConstants.ERR_EMAIL_TAKEN);
+            }
+
+            if (existing.getStatus() == RegistrationStatus.PENDING) {
+                if (existing.getApprovalTaskId() == null ||
+                        "SUBMISSION_FAILED".equals(existing.getApprovalTaskId())) {
+                    log.info("Pending registration for {} previously failed submission. Resubmitting approval task...", username);
+                    existing.setPassword(passwordEncoder.encode(signUpRequest.getPassword()));
+                    existing.setRequestedRole(requestedRole);
+                    existing = pendingRegistrationRepository.save(existing);
+                    submitApprovalTask(existing);
+                    emailOutboxService.enqueueRegistrationSubmitted(existing.getEmail(), existing.getUsername());
+                    return;
+                }
+                throw new RuntimeException(UserConstants.ERR_USERNAME_PENDING);
+            }
+
+            if (existing.getStatus() == RegistrationStatus.REJECTED) {
                 existing.setPassword(passwordEncoder.encode(signUpRequest.getPassword()));
                 existing.setRequestedRole(requestedRole);
+                existing.setStatus(RegistrationStatus.PENDING);
+                existing.setApprovalTaskId(null);
+                existing.setCreatedAt(LocalDateTime.now());
                 existing = pendingRegistrationRepository.save(existing);
+
                 submitApprovalTask(existing);
                 emailOutboxService.enqueueRegistrationSubmitted(existing.getEmail(), existing.getUsername());
                 return;
             }
-            if (existing.getUsername().equalsIgnoreCase(username)) {
-                throw new RuntimeException(UserConstants.ERR_USERNAME_PENDING);
-            } else {
-                throw new RuntimeException(UserConstants.ERR_EMAIL_PENDING);
-            }
+
+            throw new RuntimeException(UserConstants.ERR_USERNAME_TAKEN);
         }
 
         PendingRegistration pending = new PendingRegistration(
@@ -143,7 +165,6 @@ public class UserServiceImpl implements UserService {
         }
 
         submitApprovalTask(pending);
-
         emailOutboxService.enqueueRegistrationSubmitted(pending.getEmail(), pending.getUsername());
     }
 

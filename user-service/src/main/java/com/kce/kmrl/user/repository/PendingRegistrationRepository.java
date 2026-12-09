@@ -23,6 +23,9 @@ public interface PendingRegistrationRepository extends JpaRepository<PendingRegi
 
     Optional<PendingRegistration> findByIdAndStatus(Long id, RegistrationStatus status);
 
+    Optional<PendingRegistration> findByUsername(String username);
+    Optional<PendingRegistration> findByEmail(String email);
+
     Optional<PendingRegistration> findByUsernameAndStatus(String username, RegistrationStatus status);
 
     Optional<PendingRegistration> findByEmailAndStatus(String email, RegistrationStatus status);

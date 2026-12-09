@@ -21,7 +21,7 @@ const ROLE_OPTIONS = [
   { value: "SADA", label: "Schedule Approving Authority (Approver)" },
 ];
 
-export default function RegisterPage({ onNavigate, apiBaseUrl = "http://localhost:8080/api/v1/auth" }) {
+export default function RegisterPage({ onNavigate, apiBaseUrl = "http://localhost:8090/api/v1/auth" }) {
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");

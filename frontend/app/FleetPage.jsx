@@ -146,11 +146,33 @@ export default function FleetPage({
 
   const loadData = useCallback(async () => {
     try {
-      const [sumData, trackData, ledgerData] = await Promise.all([
+      let currentRole = "";
+      try {
+        const token = localStorage.getItem("auth_token");
+        if (token) {
+          const payload = token.split(".")[1]
+            .replace(/-/g, "+")
+            .replace(/_/g, "/");
+          currentRole = JSON.parse(atob(payload)).role?.toUpperCase() || "";
+        }
+      } catch (error) {
+        console.error("Unable to read user role", error);
+      }
+
+      const canViewLedger = ["ADMIN", "SADA", "MDS"].includes(currentRole);
+
+      const [sumResult, trackResult, ledgerResult] = await Promise.allSettled([
         apiFetch("/fleet/summary"),
         apiFetch("/fleet/yard"),
-        apiFetch("/ledger"),
+        canViewLedger ? apiFetch("/ledger") : Promise.resolve([]),
       ]);
+
+      if (sumResult.status === "rejected") throw sumResult.reason;
+      if (trackResult.status === "rejected") throw trackResult.reason;
+
+      const sumData = sumResult.value;
+      const trackData = trackResult.value;
+      const ledgerData = ledgerResult.status === "fulfilled" ? ledgerResult.value : [];
 
       // Calculate exact counts directly from real trackData trains list for 100% accuracy
       const allTrains = (trackData || []).flatMap(g => g.trains || []);

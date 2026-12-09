@@ -28,7 +28,9 @@ public interface FleetClient {
     java.util.Map<String, Object> checkTrainAvailability(
             @PathVariable("trainId") String trainId,
             @RequestParam("start") String start,
-            @RequestParam("end") String end
+            @RequestParam("end") String end,
+            @RequestParam(value = "excludeTripId", required = false) String excludeTripId,
+            @RequestParam(value = "serviceDate", required = false) String serviceDate
     );
 
     @PutMapping("/api/v1/fleet/{trainId}/status")

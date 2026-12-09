@@ -50,15 +50,25 @@ public class ResilientFleetClient {
         return fleetClient.getTrainById(trainId);
     }
 
+    public boolean checkTrainAvailability(String trainId, String start, String end) {
+        return checkTrainAvailability(trainId, start, end, null, null);
+    }
+
+    public boolean checkTrainAvailability(String trainId, String start, String end, String excludeTripId) {
+        return checkTrainAvailability(trainId, start, end, excludeTripId, null);
+    }
+
     @Retry(name = "fleetService")
     @CircuitBreaker(name = "fleetService", fallbackMethod = "fallbackCheckTrainAvailability")
-    public boolean checkTrainAvailability(String trainId, String start, String end) {
-        java.util.Map<String, Object> resp = fleetClient.checkTrainAvailability(trainId, start, end);
+    public boolean checkTrainAvailability(String trainId, String start, String end, String excludeTripId, String serviceDate) {
+        java.util.Map<String, Object> resp =
+                fleetClient.checkTrainAvailability(trainId, start, end, excludeTripId, serviceDate);
         if (resp == null || !resp.containsKey("available")) return false;
         return Boolean.TRUE.equals(resp.get("available"));
     }
 
-    private boolean fallbackCheckTrainAvailability(String trainId, String start, String end, Throwable ex) {
+    private boolean fallbackCheckTrainAvailability(
+            String trainId, String start, String end, String excludeTripId, String serviceDate, Throwable ex) {
         log.warn("fleet-service unreachable checking availability for train {} ({}): {}. Falling back to false.",
                 trainId, ex.getClass().getSimpleName(), ex.getMessage());
         return false;

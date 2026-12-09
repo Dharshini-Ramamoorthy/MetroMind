@@ -107,12 +107,13 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
     const initials = getInitials(userName);
     const [g1, g2] = getAvatarGradient(userName);
     const isSettingsActive = activePage === "settings";
+    const isRoleAdmin = String(userRole || "").toUpperCase().includes("ADMIN");
 
     const [alertsOpen, setAlertsOpen] = useState(false);
     const [activeAlertCount, setActiveAlertCount] = useState(null);
 
     const refreshAlertCount = useCallback(async () => {
-        if (!isSignedIn) return;
+        if (!isSignedIn || isRoleAdmin) return;
         try {
             const token = localStorage.getItem("auth_token");
             const res = await fetch(`${ALERT_API_BASE_URL}/summary`, {
@@ -125,19 +126,20 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
             const data = await res.json();
             setActiveAlertCount(typeof data.totalActive === "number" ? data.totalActive : null);
         } catch {}
-    }, [isSignedIn]);
+    }, [isSignedIn, isRoleAdmin]);
 
     useEffect(() => {
+        if (!isSignedIn || isRoleAdmin) return;
         refreshAlertCount();
         const interval = setInterval(refreshAlertCount, 20000);
         return () => clearInterval(interval);
-    }, [refreshAlertCount]);
+    }, [refreshAlertCount, isSignedIn, isRoleAdmin]);
 
     useEffect(() => {
-        function openDrawer() { setAlertsOpen(true); }
+        function openDrawer() { if (!isRoleAdmin) setAlertsOpen(true); }
         window.addEventListener("open-alerts-drawer", openDrawer);
         return () => window.removeEventListener("open-alerts-drawer", openDrawer);
-    }, []);
+    }, [isRoleAdmin]);
 
     function handleCloseAlerts() {
         setAlertsOpen(false);
@@ -234,8 +236,6 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
             )}
         </button>
     );
-
-    const isRoleAdmin = String(userRole || "").toUpperCase().includes("ADMIN");
 
     const AuthArea = () => (
         <div className="flex items-center gap-2 shrink-0">
@@ -397,7 +397,7 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
                 )}
             </header>
 
-            <AlertsDrawer isOpen={alertsOpen} onClose={handleCloseAlerts} isSignedIn={isSignedIn} userName={userName} userRole={userRole}/>
+            {!isRoleAdmin && <AlertsDrawer isOpen={alertsOpen} onClose={handleCloseAlerts} isSignedIn={isSignedIn} userName={userName} userRole={userRole}/>}
         </>
     );
 }

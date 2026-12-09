@@ -931,7 +931,7 @@ public class ScheduleService {
                 }
 
                 StringBuilder trainRejectReason = new StringBuilder();
-                if (!fleetClient.checkTrainAvailability(foundTrain.getId(), startTime, endTime)) {
+                if (!fleetClient.checkTrainAvailability(foundTrain.getId(), startTime, endTime, null, serviceDate)) {
                     throw new IllegalArgumentException("Cannot schedule trip: Fleet Service reports train " + targetTrainId + " is not operational or has active maintenance tickets.");
                 }
 
@@ -1031,7 +1031,7 @@ public class ScheduleService {
 
             if (trip.getAssignedTrainId() != null && !"Train Not Assigned".equalsIgnoreCase(trip.getAssignedTrainName())) {
 
-                boolean available = fleetClient.checkTrainAvailability(trip.getAssignedTrainId(), trip.getStartTime(), trip.getEndTime());
+                boolean available = fleetClient.checkTrainAvailability(trip.getAssignedTrainId(), trip.getStartTime(), trip.getEndTime(), trip.getId(), trip.getServiceDate());
                 if (!available) {
                     throw new IllegalArgumentException("Train " + trip.getAssignedTrainId() + " assigned to trip " + trip.getTripCode() + " is not operational or in maintenance.");
                 }
@@ -1321,7 +1321,7 @@ public class ScheduleService {
             final TrainAssetDto requestedTrain = foundTrain;
 
             StringBuilder trainRejectReason = new StringBuilder();
-            boolean available = fleetClient.checkTrainAvailability(requestedTrain.getId(), tempTrip.getStartTime(), tempTrip.getEndTime());
+            boolean available = fleetClient.checkTrainAvailability(requestedTrain.getId(), tempTrip.getStartTime(), tempTrip.getEndTime(), trip.getId(), tempTrip.getServiceDate());
             if (!available) {
                 throw new IllegalArgumentException("Cannot modify schedule: Fleet Service reports train " + targetTrainId + " is not operational or has active maintenance tickets.");
             }
