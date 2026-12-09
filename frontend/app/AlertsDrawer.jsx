@@ -65,7 +65,7 @@ export default function AlertsDrawer({ isOpen, onClose, isSignedIn, userName }) 
             const data = await apiFetch("");
             setAlerts(data.map((a) => ({
                 id: a.id, time: a.time, sev: normalizeSev(a.severity),
-                title: a.title, subtitle: a.subtitle,
+                title: a.title, subtitle: a.subtitle, read: Boolean(a.read), referenceId: a.referenceId,
             })));
             setLoadError(null);
         }
@@ -108,7 +108,7 @@ export default function AlertsDrawer({ isOpen, onClose, isSignedIn, userName }) 
                 method: "POST",
                 body: JSON.stringify({ operatorName: userName ?? "User" }),
             });
-            setAlerts(prev => prev.filter(a => a.id !== id));
+            setAlerts(prev => prev.map(a => a.id === id ? { ...a, read: true } : a));
         }
         catch {
             // Leave the item in place if the dismiss call failed — no silent data loss.
@@ -134,10 +134,10 @@ export default function AlertsDrawer({ isOpen, onClose, isSignedIn, userName }) 
         <div className="flex items-center gap-2">
           <Bell size={14} color={inkB}/>
           <h2 style={{ fontFamily: DISPLAY, fontSize: 14, fontWeight: 800, color: inkH }}>Notifications</h2>
-          {alerts.length > 0 && (<span style={{
+          {alerts.filter(a => !a.read).length > 0 && (<span style={{
                 fontFamily: SANS, fontSize: 10.5, fontWeight: 700, color: "#fff",
                 background: "#DC2626", borderRadius: 999, padding: "1px 6px",
-            }}>{alerts.length}</span>)}
+            }}>{alerts.filter(a => !a.read).length}</span>)}
         </div>
         <div className="flex items-center gap-1">
           <button onClick={onClose} title="Close" className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-slate-100" style={{ background: "none", border: "none", cursor: "pointer" }}>
@@ -157,21 +157,21 @@ export default function AlertsDrawer({ isOpen, onClose, isSignedIn, userName }) 
             <Loader2 size={14} className="animate-spin"/> Loading…
           </div>) : alerts.length === 0 ? (<div className="flex flex-col items-center justify-center gap-2 py-10 px-6 text-center">
             <CheckCircle size={20} color={emerald}/>
-            <p style={{ fontFamily: SANS, fontSize: 12.5, color: inkM }}>You're all caught up — no active alerts.</p>
+            <p style={{ fontFamily: SANS, fontSize: 12.5, color: inkM }}>No notifications yet.</p>
           </div>) : (alerts.map((a, i) => {
             const s = SEV[a.sev];
             const isBusy = busyId === a.id;
             return (<div key={a.id} className="group flex items-start gap-2.5 px-4 py-3" style={{ borderBottom: i < alerts.length - 1 ? `1px solid ${border}` : "none" }}>
-                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 999, background: s.text, marginTop: 5, flexShrink: 0 }}/>
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 999, background: a.read ? '#CBD5E1' : s.text, marginTop: 5, flexShrink: 0 }}/>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
                     <span style={{ fontFamily: SANS, fontSize: 9.5, fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.03em", color: s.text }}>{s.label}</span>
                     <span style={{ fontFamily: MONO, fontSize: 10, color: inkM }}>· {a.time}</span>
                   </div>
-                  <p style={{ fontFamily: DISPLAY, fontSize: 12.5, fontWeight: 700, color: inkH, lineHeight: 1.3 }}>{a.title}</p>
+                  <p style={{ fontFamily: DISPLAY, fontSize: 12.5, fontWeight: 700, color: a.read ? inkM : inkH, lineHeight: 1.3 }}>{a.title}</p>
                   <p style={{ fontFamily: SANS, fontSize: 11.5, color: inkM, lineHeight: 1.4, marginTop: 1 }}>{a.subtitle}</p>
                 </div>
-                {isSignedIn && (<button onClick={() => handleDismiss(a.id)} disabled={isBusy} title="Dismiss" className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" style={{ width: 22, height: 22, borderRadius: 6, display: "flex", alignItems: "center", justifyContent: "center", background: "none", border: `1px solid ${border}`, cursor: isBusy ? "default" : "pointer" }}>
+                {isSignedIn && !a.read && (<button onClick={() => handleDismiss(a.id)} disabled={isBusy} title="Dismiss" className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" style={{ width: 22, height: 22, borderRadius: 6, display: "flex", alignItems: "center", justifyContent: "center", background: "none", border: `1px solid ${border}`, cursor: isBusy ? "default" : "pointer" }}>
                     {isBusy ? <Loader2 size={11} className="animate-spin" color={inkM}/> : <Check size={11} color={emerald}/>}
                   </button>)}
               </div>);

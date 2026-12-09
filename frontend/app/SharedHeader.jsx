@@ -124,7 +124,7 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
             });
             if (!res.ok) return;
             const data = await res.json();
-            setActiveAlertCount(typeof data.totalActive === "number" ? data.totalActive : null);
+            setActiveAlertCount(typeof data.unreadCount === "number" ? data.unreadCount : (typeof data.totalActive === "number" ? data.totalActive : null));
         } catch {}
     }, [isSignedIn, isRoleAdmin]);
 
@@ -217,7 +217,7 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
     );
 
     const NotificationBell = () => (
-        <button onClick={() => setAlertsOpen(o => !o)} title="Alerts" style={{
+        <button onClick={() => setAlertsOpen(o => !o)} title="Notifications" style={{
             position: "relative", width: 34, height: 34, borderRadius: 9,
             display: "flex", alignItems: "center", justifyContent: "center",
             border: "1.5px solid rgba(15,23,42,0.10)", background: "#fff", cursor: "pointer",
