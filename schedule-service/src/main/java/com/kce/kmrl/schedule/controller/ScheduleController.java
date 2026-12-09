@@ -75,6 +75,15 @@ public class ScheduleController {
         return ResponseEntity.ok(service.adjustTrip(tripId, request, callerRole));
     }
 
+    @PreAuthorize("hasRole('SYSTEM')")
+    @PostMapping("/trips/{tripId}/modification-decision")
+    public ResponseEntity<ScheduleTrip> applyModificationDecision(
+            @PathVariable String tripId,
+            @RequestBody Map<String, String> request) {
+        return ResponseEntity.ok(service.applyModificationDecision(
+                tripId, request.get("status"), request.get("comments")));
+    }
+
     @PreAuthorize("hasAnyRole('OC','SADA','SYSTEM')")
     @PatchMapping("/trips/{tripId}/status")
     public ResponseEntity<ScheduleTrip> updateTripStatus(
@@ -88,7 +97,7 @@ public class ScheduleController {
     }
 
 
-    @PreAuthorize("hasRole('OC')")
+    @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/trips/{tripId}")
     public ResponseEntity<Map<String, String>> deleteProposedTrip(
             @PathVariable String tripId,
