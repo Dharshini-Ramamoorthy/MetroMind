@@ -416,8 +416,24 @@ public class ApproverServiceImpl implements ApproverService {
         return true;
     }
 
+    private boolean isModificationTask(ApprovalTask task) {
+        return task.getMetadata() != null
+                && "MODIFICATION".equalsIgnoreCase(String.valueOf(task.getMetadata().get("operation")));
+    }
+
     private void executeApprovalCallback(ApprovalTask task) {
-        if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL && task.getTargetEntityId() != null) {
+        if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL
+                && task.getTargetEntityId() != null && isModificationTask(task)) {
+            Map<String, String> body = Map.of("status", "APPROVED", "comments", "Approved by SADA");
+            loadBalancedRestClient.post()
+                    .uri("http://schedule-service/api/v1/schedule/trips/" + task.getTargetEntityId() + "/modification-decision")
+                    .header("X-User-Id", SYSTEM_USER_ID)
+                    .header("X-User-Role", SYSTEM_USER_ROLE)
+                    .body(body)
+                    .retrieve()
+                    .toBodilessEntity();
+            log.info("Approved pending schedule modification for trip {}", task.getTargetEntityId());
+        } else if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL && task.getTargetEntityId() != null) {
             if (task.getTargetEntityId().matches("\\d{4}-\\d{2}-\\d{2}")) {
                 loadBalancedRestClient.post()
                         .uri("http://schedule-service/api/v1/schedule/approve-day/" + task.getTargetEntityId())
@@ -486,7 +502,18 @@ public class ApproverServiceImpl implements ApproverService {
         String note = (status == ApprovalStatus.CHANGES_REQUESTED ? "[CHANGES_REQUESTED] " : "[REJECTED] ")
                 + (comments != null ? comments : "");
 
-        if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL && task.getTargetEntityId() != null) {
+        if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL
+                && task.getTargetEntityId() != null && isModificationTask(task)) {
+            Map<String, String> body = Map.of("status", status.name(), "comments", comments != null ? comments : "");
+            loadBalancedRestClient.post()
+                    .uri("http://schedule-service/api/v1/schedule/trips/" + task.getTargetEntityId() + "/modification-decision")
+                    .header("X-User-Id", SYSTEM_USER_ID)
+                    .header("X-User-Role", SYSTEM_USER_ROLE)
+                    .body(body)
+                    .retrieve()
+                    .toBodilessEntity();
+            log.info("Applied {} decision to pending schedule modification for trip {}", status, task.getTargetEntityId());
+        } else if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL && task.getTargetEntityId() != null) {
             if (task.getTargetEntityId().matches("\\d{4}-\\d{2}-\\d{2}")) {
                 if (status == ApprovalStatus.REJECTED) {
                     loadBalancedRestClient.post()
