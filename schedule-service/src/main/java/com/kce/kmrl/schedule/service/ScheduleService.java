@@ -1349,6 +1349,47 @@ public class ScheduleService {
             assignedTrain = requestedTrain;
             assignmentReason.append("Assigned train ").append(requestedTrain.getTrainNumber()).append(" is safe.");
 
+            if (trip.getStatus() == TripStatus.PLANNED) {
+                if ("PENDING".equalsIgnoreCase(trip.getPendingModificationStatus())) {
+                    throw new IllegalStateException("A modification for this trip is already awaiting SADA approval.");
+                }
+                String targetTrainName = assignedTrain.getTrainNumber() != null
+                        ? assignedTrain.getTrainNumber() : assignedTrain.getId();
+                boolean routeA = targetRoute.contains("Aluva to Thrippunithura");
+                trip.setPendingModificationStatus("PENDING");
+                trip.setPendingRouteName(targetRoute);
+                trip.setPendingAssignedTrainId(assignedTrain.getId());
+                trip.setPendingAssignedTrainName(targetTrainName);
+                trip.setPendingStartTime(tempTrip.getStartTime());
+                trip.setPendingEndTime(tempTrip.getEndTime());
+                trip.setPendingStartMinutes(targetStartM);
+                trip.setPendingEndMinutes(targetEndM);
+                trip.setPendingAssignmentReason(assignmentReason.toString());
+                trip.setPendingChangeReason(hasText(request.getReason())
+                        ? request.getReason().trim() : "Schedule modification requested by OC");
+                trip.setPendingChangedBy(callerRole != null ? callerRole.replace("ROLE_", "") : "OC");
+                trip.setPendingChangedAt(Instant.now());
+                trip.setPendingTrackId(routeA ? "T1" : "T2");
+                trip.setPendingSectionIds(routeA
+                        ? "ALU_EDP_UP,EDP_JLN_UP,JLN_MGR_UP,MGR_TPT_UP"
+                        : "TPT_MGR_DN,MGR_JLN_DN,JLN_EDP_DN,EDP_ALU_DN");
+                trip.setPendingPlatformId(routeA
+                        ? "ALU_P" + ((dayTrips.size() % 2) + 1)
+                        : "TPT_P" + ((dayTrips.size() % 3) + 1));
+                trip.setPendingOccupancyStart(targetStartM);
+                trip.setPendingOccupancyEnd(targetEndM);
+                ScheduleTrip saved = tripRepository.save(trip);
+                try {
+                    pushModificationApprovalTask(saved, callerRole);
+                } catch (Exception ex) {
+                    clearPendingModification(saved);
+                    tripRepository.save(saved);
+                    throw new IllegalStateException(
+                            "Could not submit the modification to SADA. The active schedule was left unchanged.", ex);
+                }
+                return saved;
+            }
+
             if (assignedTrain != null) {
                 trip.setAssignedTrainId(assignedTrain.getId());
                 trip.setAssignedTrainName(assignedTrain.getTrainNumber() != null ? assignedTrain.getTrainNumber() : assignedTrain.getId());
@@ -1382,6 +1423,104 @@ public class ScheduleService {
         } finally {
             scheduleLock.unlock();
         }
+    }
+
+    private void pushModificationApprovalTask(ScheduleTrip trip, String triggeredBy) {
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("operation", "MODIFICATION");
+        metadata.put("requestedRouteName", trip.getPendingRouteName());
+        metadata.put("requestedAssignedTrainId", trip.getPendingAssignedTrainId());
+        metadata.put("requestedStartTime", trip.getPendingStartTime());
+        metadata.put("requestedEndTime", trip.getPendingEndTime());
+
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("targetEntityId", trip.getId());
+        payload.put("requestType", "SCHEDULE_PROPOSAL");
+        payload.put("title", "Schedule Modification — " + trip.getTripCode() + " (" + trip.getServiceDate() + ")");
+        payload.put("description", "OC requested a change to " + trip.getTripCode()
+                + ". Current: " + trip.getRouteName() + " (" + trip.getStartTime() + " – " + trip.getEndTime()
+                + "), train " + trip.getAssignedTrainId() + ". Requested: " + trip.getPendingRouteName()
+                + " (" + trip.getPendingStartTime() + " – " + trip.getPendingEndTime()
+                + "), train " + trip.getPendingAssignedTrainId() + ". Reason: " + trip.getPendingChangeReason());
+        payload.put("priority", "HIGH");
+        payload.put("requestedBy", hasText(triggeredBy) ? triggeredBy.replace("ROLE_", "") : "OC");
+        payload.put("metadata", metadata);
+
+        var requestSpec = loadBalancedRestClient.post()
+                .uri("http://approver-service/api/approver/tasks/submit")
+                .header("X-User-Id", "schedule-service")
+                .header("X-User-Role", "SADA");
+        if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
+            requestSpec.header("X-Gateway-Secret", internalServiceSecret);
+        }
+        requestSpec.body(payload).retrieve().toBodilessEntity();
+    }
+
+    public ScheduleTrip applyModificationDecision(String tripId, String decision, String comments) {
+        scheduleLock.lock();
+        try {
+            ScheduleTrip trip = tripRepository.findById(tripId)
+                    .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
+            String result = decision == null ? "" : decision.trim().toUpperCase(Locale.ROOT);
+            if (!Set.of("APPROVED", "REJECTED", "CHANGES_REQUESTED").contains(result)) {
+                throw new IllegalArgumentException("Unsupported modification decision: " + decision);
+            }
+            if (!hasText(trip.getPendingModificationStatus())) {
+                return trip;
+            }
+            if ("APPROVED".equals(result)) {
+                trip.setRouteName(trip.getPendingRouteName());
+                trip.setAssignedTrainId(trip.getPendingAssignedTrainId());
+                trip.setAssignedTrainName(trip.getPendingAssignedTrainName());
+                trip.setStartTime(trip.getPendingStartTime());
+                trip.setEndTime(trip.getPendingEndTime());
+                trip.setStartMinutes(trip.getPendingStartMinutes());
+                trip.setEndMinutes(trip.getPendingEndMinutes());
+                trip.setAssignmentStatus("ASSIGNED");
+                trip.setAssignmentReason(trip.getPendingAssignmentReason());
+                trip.setTrackId(trip.getPendingTrackId());
+                trip.setSectionIds(trip.getPendingSectionIds());
+                trip.setPlatformId(trip.getPendingPlatformId());
+                trip.setOccupancyStart(trip.getPendingOccupancyStart());
+                trip.setOccupancyEnd(trip.getPendingOccupancyEnd());
+                trip.setChangedBy(trip.getPendingChangedBy());
+                trip.setChangedAt(trip.getPendingChangedAt());
+                trip.setChangeReason(trip.getPendingChangeReason());
+                clearPendingModification(trip);
+            } else if ("REJECTED".equals(result)) {
+                clearPendingModification(trip);
+                trip.setChangeReason("SADA rejected requested modification"
+                        + (hasText(comments) ? ": " + comments.trim() : ""));
+            } else {
+                trip.setPendingModificationStatus("CHANGES_REQUESTED");
+                if (hasText(comments)) {
+                    trip.setPendingChangeReason(comments.trim());
+                }
+            }
+            return tripRepository.save(trip);
+        } finally {
+            scheduleLock.unlock();
+        }
+    }
+
+    private void clearPendingModification(ScheduleTrip trip) {
+        trip.setPendingModificationStatus(null);
+        trip.setPendingRouteName(null);
+        trip.setPendingAssignedTrainId(null);
+        trip.setPendingAssignedTrainName(null);
+        trip.setPendingStartTime(null);
+        trip.setPendingEndTime(null);
+        trip.setPendingStartMinutes(null);
+        trip.setPendingEndMinutes(null);
+        trip.setPendingAssignmentReason(null);
+        trip.setPendingChangeReason(null);
+        trip.setPendingChangedBy(null);
+        trip.setPendingChangedAt(null);
+        trip.setPendingTrackId(null);
+        trip.setPendingSectionIds(null);
+        trip.setPendingPlatformId(null);
+        trip.setPendingOccupancyStart(null);
+        trip.setPendingOccupancyEnd(null);
     }
 
     private List<TrainAssetDto> buildVerifiedCandidatePool(String serviceDate) {
