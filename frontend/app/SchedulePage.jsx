@@ -171,7 +171,7 @@ function VerticalGanttBlock({ trip, isToday, windowStartMin, windowTotalMin, can
           {trip.startTime} – {trip.endTime}
         </div>
         <div style={{ display: "flex", alignItems: "center" }}>
-          <StatusBadge status={effectiveStatus} source={trip.source}/>
+          <StatusBadge status={effectiveStatus} source={trip.source}/>{trip.pendingModificationStatus === "PENDING" && <span style={{ fontFamily: SANS, fontSize: 8, fontWeight: 800, color: "#92400E", background: "#FEF3C7", borderRadius: 100, padding: "2px 6px" }}>MODIFICATION PENDING</span>}{trip.pendingModificationStatus === "CHANGES_REQUESTED" && <span style={{ fontFamily: SANS, fontSize: 8, fontWeight: 800, color: "#92400E", background: "#FEF3C7", borderRadius: 100, padding: "2px 6px" }}>REVISION REQUESTED</span>}
         </div>
       </button>
 
@@ -250,7 +250,7 @@ function ServiceBandList({ trips, canAdjust, onAdjust }) {
                   <span style={{ fontFamily: MONO, fontSize: 11, fontWeight: 700, color: tealDark, background: tealLight, padding: "2px 8px", borderRadius: 6, width: "fit-content" }}>
                     {trip.assignedTrainId || "Unassigned"}
                   </span>
-                  <div><StatusBadge status={trip.status}/></div>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 3 }}><StatusBadge status={trip.status}/>{trip.pendingModificationStatus === "PENDING" && <span style={{ fontFamily: SANS, fontSize: 8, fontWeight: 800, color: "#92400E" }}>MODIFICATION PENDING</span>}{trip.pendingModificationStatus === "CHANGES_REQUESTED" && <span style={{ fontFamily: SANS, fontSize: 8, fontWeight: 800, color: "#92400E" }}>REVISION REQUESTED</span>}</div>
                   <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
                     {canAdjust && (trip.status === "PROPOSED" || (trip.status === "PLANNED" && trip.pendingModificationStatus !== "PENDING") || trip.status === "CHANGES_REQUESTED") && (<button onClick={() => onAdjust(trip)} style={{ fontFamily: SANS, fontSize: 10, fontWeight: 700, color: indigo, background: "#EEF2FF", border: "none", borderRadius: 6, padding: "3px 8px", cursor: "pointer" }}>Edit</button>)}
                   </div>
