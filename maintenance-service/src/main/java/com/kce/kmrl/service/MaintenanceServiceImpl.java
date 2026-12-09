@@ -148,6 +148,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         if (idempotencyKey != null) {
             Maintenance existingByKey = findIdempotentTicket(request, trainNumber, idempotencyKey);
             if (existingByKey != null) {
+                ensureMaintenanceDefectApproval(existingByKey);
                 return mapToResponse(existingByKey);
             }
         }
@@ -160,6 +161,7 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             if (idempotencyKey != null) {
                 Maintenance existingByKey = findIdempotentTicket(request, trainNumber, idempotencyKey);
                 if (existingByKey != null) {
+                    ensureMaintenanceDefectApproval(existingByKey);
                     return mapToResponse(existingByKey);
                 }
             }
@@ -175,13 +177,16 @@ public class MaintenanceServiceImpl implements MaintenanceService {
             MaintenanceResponse created = request.getRepairType() == RepairType.ROUTINE_CHECK
                     ? createRoutineCheckTicket(request)
                     : createImmediateWithdrawalTicket(request);
+            Maintenance savedTicket = maintenanceRepository.findById(created.getId())
+                    .orElseThrow(() -> new TicketNotFoundException(created.getId()));
+            ensureMaintenanceDefectApproval(savedTicket);
             sendMaintenanceNotification(
                     "maintenance-ticket-created:" + created.getId(),
                     "MAINTENANCE_TICKET_CREATED",
                     "Maintenance ticket created: " + created.getTrainNumber(),
                     "Your maintenance ticket " + created.getId() + " was created with status " + created.getStatus() + ".",
                     currentUserId(), created.getId());
-            return created;
+            return mapToResponse(savedTicket);
         } finally {
             renewal.shutdownNow();
             releaseTrainCreationLock(trainNumber, lockHolder);
@@ -634,6 +639,26 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     @Override
     public MaintenanceResponse retryApprovalSubmission(String ticketId) {
         Maintenance ticket = maintenanceRepository.findById(ticketId).orElseThrow(() -> new TicketNotFoundException(ticketId));
+        if (ticket.getCofSubmittedAt() == null) {
+            if (!ticket.isApprovalSubmissionFailed()) {
+                throw new InvalidRequestException("Ticket " + ticketId + " does not have a pending maintenance-defect approval failure.");
+            }
+            String requestedBy = ticket.getApprovalRequestedByUserId();
+            if (requestedBy == null || requestedBy.isBlank()) {
+                requestedBy = currentUserId();
+                ticket.setApprovalRequestedByUserId(requestedBy);
+            }
+            String idempotencyKey = "MAINTENANCE_DEFECT:" + ticket.getId();
+            submitApprovalIdempotently(ticket.getId(), "MAINTENANCE_DEFECT",
+                    "Maintenance defect: Train " + ticket.getTrainNumber(),
+                    ticket.getDescription(), requestedBy, idempotencyKey);
+            ticket.setApprovalIdempotencyKey(idempotencyKey);
+            ticket.setApprovalSubmitted(true);
+            ticket.setApprovalSubmissionFailed(false);
+            Maintenance saved = maintenanceRepository.save(ticket);
+            log.info("Maintenance-defect approval task confirmed for ticket {} (idempotencyKey={}).", ticketId, idempotencyKey);
+            return mapToResponse(saved);
+        }
         if (ticket.getStatus() != MaintenanceStatus.PENDING_CLOSURE) {
             throw new InvalidRequestException("Approval retry is only valid for PENDING_CLOSURE tickets. Current: " + ticket.getStatus());
         }
@@ -756,6 +781,29 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         return new FileSystemResource(filePath);
     }
 
+    private void ensureMaintenanceDefectApproval(Maintenance ticket) {
+        String requestedBy = ticket.getApprovalRequestedByUserId();
+        if (requestedBy == null || requestedBy.isBlank()) {
+            requestedBy = currentUserId();
+            ticket.setApprovalRequestedByUserId(requestedBy);
+        }
+        String idempotencyKey = "MAINTENANCE_DEFECT:" + ticket.getId();
+        ticket.setApprovalIdempotencyKey(idempotencyKey);
+        try {
+            submitApprovalIdempotently(ticket.getId(), "MAINTENANCE_DEFECT",
+                    "Maintenance defect: Train " + ticket.getTrainNumber(),
+                    ticket.getDescription(), requestedBy, idempotencyKey);
+            ticket.setApprovalSubmitted(true);
+            ticket.setApprovalSubmissionFailed(false);
+        } catch (Exception e) {
+            ticket.setApprovalSubmitted(false);
+            ticket.setApprovalSubmissionFailed(true);
+            log.error("Maintenance defect approval submission FAILED for ticket {} (train {}). Retry via POST /tickets/{}/retry-approval. Cause: {}",
+                    ticket.getId(), ticket.getTrainNumber(), ticket.getId(), e.getMessage(), e);
+        }
+        maintenanceRepository.save(ticket);
+    }
+
     private void submitApprovalIdempotently(String targetId, String type, String title, String desc,
                                             String requestedBy, String idempotencyKey) {
         if (hasExistingPendingApprovalTask(targetId, type)) {
@@ -799,7 +847,8 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         payload.put("title", title); payload.put("description", desc);
         payload.put("requestedBy", requestedBy != null ? requestedBy : "MaintenanceEngineer");
         loadBalancedRestClient.post().uri("http://approver-service/api/approver/tasks/submit")
-                .header("X-User-Id", SYSTEM_USER_ID).header("X-User-Role", SYSTEM_USER_ROLE)
+                .header("X-User-Id", requestedBy != null && !requestedBy.isBlank() ? requestedBy : SYSTEM_USER_ID)
+                .header("X-User-Role", "MDS")
                 .header("Idempotency-Key", idempotencyKey)
                 .body(payload).retrieve().toBodilessEntity();
         log.info("Submitted {} approval task to approver-service for ticket {} (idempotencyKey={})",
