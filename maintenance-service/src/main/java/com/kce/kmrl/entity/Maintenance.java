@@ -24,6 +24,7 @@ public class Maintenance {
     private String cofDocumentStoredFileName;
     private String cofDocumentOriginalFileName;
     private String cofSubmittedBy;
+    private String cofSubmittedByUserId;
     private Instant cofSubmittedAt;
     private boolean approvalSubmissionFailed = false;
     private boolean approvalSubmitted = false;
@@ -66,6 +67,8 @@ public class Maintenance {
     public void setCofDocumentOriginalFileName(String v) { this.cofDocumentOriginalFileName = v; }
     public String getCofSubmittedBy() { return cofSubmittedBy; }
     public void setCofSubmittedBy(String cofSubmittedBy) { this.cofSubmittedBy = cofSubmittedBy; }
+    public String getCofSubmittedByUserId() { return cofSubmittedByUserId; }
+    public void setCofSubmittedByUserId(String value) { this.cofSubmittedByUserId = value; }
     public Instant getCofSubmittedAt() { return cofSubmittedAt; }
     public void setCofSubmittedAt(Instant cofSubmittedAt) { this.cofSubmittedAt = cofSubmittedAt; }
     public boolean isApprovalSubmissionFailed() { return approvalSubmissionFailed; }
