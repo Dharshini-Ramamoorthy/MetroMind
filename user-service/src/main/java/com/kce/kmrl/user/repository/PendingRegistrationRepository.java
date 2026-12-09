@@ -21,6 +21,10 @@ public interface PendingRegistrationRepository extends JpaRepository<PendingRegi
            "WHERE p.email = :email AND p.status = com.kce.kmrl.user.entity.RegistrationStatus.PENDING")
     Boolean existsPendingByEmail(@Param("email") String email);
 
+    Optional<PendingRegistration> findByUsername(String username);
+
+    Optional<PendingRegistration> findByEmail(String email);
+
     Optional<PendingRegistration> findByIdAndStatus(Long id, RegistrationStatus status);
 
     Optional<PendingRegistration> findByUsernameAndStatus(String username, RegistrationStatus status);
