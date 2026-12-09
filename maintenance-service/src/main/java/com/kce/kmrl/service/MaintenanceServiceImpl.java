@@ -555,7 +555,14 @@ public class MaintenanceServiceImpl implements MaintenanceService {
                 maintenanceRepository.save(ticket);
             } catch (Exception restoreEx) {
                 storageEx.addSuppressed(restoreEx);
+                log.error("Could not restore maintenance ticket {} to IN_PROGRESS after CoF storage failure.",
+                        ticketId, restoreEx);
             }
+            if (storageEx instanceof InvalidRequestException) {
+                throw storageEx;
+            }
+            log.error("CoF document storage failed for ticket {} in directory {}.",
+                    ticketId, uploadDir, storageEx);
             throw new IllegalStateException(
                     "Certificate document could not be stored; the ticket was returned to IN_PROGRESS where possible.",
                     storageEx);
@@ -671,8 +678,15 @@ public class MaintenanceServiceImpl implements MaintenanceService {
         if (!target.normalize().startsWith(uploadDir)) {
             throw new InvalidRequestException("Invalid document filename.");
         }
-        try { Files.copy(document.getInputStream(), target); log.info("CoF document for ticket {} stored as {}", ticketId, stored); return stored; }
-        catch (IOException e) { throw new InvalidRequestException("Failed to store the CoF document: " + e.getMessage()); }
+        try {
+            Files.createDirectories(uploadDir);
+            Files.copy(document.getInputStream(), target);
+            log.info("CoF document for ticket {} stored as {} in {}", ticketId, stored, uploadDir);
+            return stored;
+        } catch (IOException e) {
+            throw new IllegalStateException(
+                    "Failed to write the CoF document to upload directory " + uploadDir + ": " + e.getMessage(), e);
+        }
     }
 
     private void validateCofContentAndSignature(MultipartFile document, String ext) {
