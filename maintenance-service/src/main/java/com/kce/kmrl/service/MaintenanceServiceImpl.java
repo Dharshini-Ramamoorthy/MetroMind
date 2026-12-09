@@ -782,6 +782,9 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     }
 
     private void ensureMaintenanceDefectApproval(Maintenance ticket) {
+        if (ticket.getCofSubmittedAt() != null) {
+            return;
+        }
         String requestedBy = ticket.getApprovalRequestedByUserId();
         if (requestedBy == null || requestedBy.isBlank()) {
             requestedBy = currentUserId();
