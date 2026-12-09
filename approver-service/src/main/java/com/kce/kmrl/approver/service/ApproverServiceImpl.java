@@ -118,6 +118,10 @@ public class ApproverServiceImpl implements ApproverService {
                 }
                 taskRepository.saveAll(existingPending);
             }
+            sendNotification("approval-submitted:" + saved.getId(), "APPROVAL_REQUESTED",
+                    "Approval required: " + safeText(saved.getTitle(), "New approval request"),
+                    safeText(saved.getDescription(), saved.getTitle()), null,
+                    saved.getAssignedApproverRole(), saved.getId());
             return mapToDTO(saved);
         } catch (DuplicateKeyException e) {
             if (resolvedKey != null) {
@@ -255,11 +259,51 @@ public class ApproverServiceImpl implements ApproverService {
                     "Approval decision could not be recorded in history; the decision was not completed.", historyFailure);
         }
 
+        sendNotification("approval-decision:" + taskId + ":" + newStatus,
+                "APPROVAL_" + newStatus.name(),
+                "Request " + newStatus.name().replace('_', ' ').toLowerCase() + ": "
+                        + safeText(claimed.getTitle(), taskId),
+                safeText(decision.getComments(), "Your approval request has been updated."),
+                claimed.getRequestedBy(), null, taskId);
+
         if (!hasCallback) {
             return mapToDTO(claimed);
         }
 
         return executeAndRecordCallback(claimed, newStatus, decision.getComments());
+    }
+
+    private void sendNotification(String eventId, String eventType, String title, String message,
+                                  String recipientUserId, String recipientRole, String referenceId) {
+        if ((recipientUserId == null || recipientUserId.isBlank())
+                && (recipientRole == null || recipientRole.isBlank())) {
+            log.warn("Skipping notification {} because no recipient was available.", eventId);
+            return;
+        }
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("eventId", eventId);
+        payload.put("eventType", eventType);
+        payload.put("title", title);
+        payload.put("message", message);
+        payload.put("recipientUserId", recipientUserId);
+        payload.put("recipientRole", recipientRole);
+        payload.put("referenceId", referenceId);
+        try {
+            loadBalancedRestClient.post()
+                    .uri("http://alert-service/api/v1/alerts/events")
+                    .header("X-User-Id", "approver-service")
+                    .header("X-User-Role", "SYSTEM")
+                    .body(payload)
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RuntimeException notificationFailure) {
+            log.warn("Could not deliver notification event {} to Alert Service: {}",
+                    eventId, notificationFailure.getMessage());
+        }
+    }
+
+    private String safeText(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value;
     }
 
     @Override
