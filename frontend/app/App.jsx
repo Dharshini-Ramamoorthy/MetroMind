@@ -97,6 +97,9 @@ function AppRoutes() {
             const savedUser = localStorage.getItem("kmrl_user");
             const token = localStorage.getItem("auth_token");
             if (!token || !savedUser) {
+                localStorage.removeItem("kmrl_user");
+                localStorage.removeItem("auth_token");
+                setCurrentUser(null);
                 setLoading(false);
                 return;
             }
