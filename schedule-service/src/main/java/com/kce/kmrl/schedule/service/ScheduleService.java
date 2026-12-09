@@ -750,8 +750,8 @@ public class ScheduleService {
 
             var requestSpec = loadBalancedRestClient.post()
                     .uri("http://approver-service/api/approver/tasks/submit")
-                    .header("X-User-Id", "schedule-service")
-                    .header("X-User-Role", "SADA");
+                    .header("X-User-Id", hasText(triggeredBy) ? triggeredBy : "schedule-service")
+                    .header("X-User-Role", hasText(triggeredBy) && !"AI_CRON".equalsIgnoreCase(triggeredBy) ? "OC" : "SYSTEM");
             if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
                 requestSpec.header("X-Gateway-Secret", internalServiceSecret);
             }
@@ -765,7 +765,7 @@ public class ScheduleService {
         }
     }
 
-    private void pushSingleTripApprovalTask(ScheduleTrip trip, String triggeredBy) {
+    private void pushSingleTripApprovalTask(ScheduleTrip trip, String triggeredBy, String requesterUserId, String requesterRole) {
         try {
             Map<String, Object> payload = new HashMap<>();
             payload.put("targetEntityId", trip.getId());
@@ -777,8 +777,8 @@ public class ScheduleService {
 
             var requestSpec = loadBalancedRestClient.post()
                     .uri("http://approver-service/api/approver/tasks/submit")
-                    .header("X-User-Id", "schedule-service")
-                    .header("X-User-Role", "SADA");
+                    .header("X-User-Id", hasText(requesterUserId) ? requesterUserId : "schedule-service")
+                    .header("X-User-Role", hasText(requesterRole) ? requesterRole : "OC");
             if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
                 requestSpec.header("X-Gateway-Secret", internalServiceSecret);
             }
@@ -822,10 +822,14 @@ public class ScheduleService {
     }
 
     public ScheduleTrip proposeTrip(ProposeTripRequest request) {
-        return proposeTrip(request, "OC");
+        return proposeTrip(request, "OC", "OC");
     }
 
     public ScheduleTrip proposeTrip(ProposeTripRequest request, String callerRole) {
+        return proposeTrip(request, callerRole, "OC");
+    }
+
+    public ScheduleTrip proposeTrip(ProposeTripRequest request, String callerRole, String callerUserId) {
         scheduleLock.lock();
         try {
             trainAssignmentService.clearCache();
@@ -984,7 +988,9 @@ public class ScheduleService {
 
             trip.setStatus(TripStatus.PROPOSED);
             ScheduleTrip saved = tripRepository.save(trip);
-            pushSingleTripApprovalTask(saved, hasText(request.getSource()) ? request.getSource() : (isSystemCaller ? "AI_FORECAST" : "OC"));
+            pushSingleTripApprovalTask(saved,
+                    hasText(request.getSource()) ? request.getSource() : (isSystemCaller ? "AI_FORECAST" : "OC"),
+                    callerUserId, isSystemCaller ? "SYSTEM" : "OC");
             return saved;
         } finally {
             trainAssignmentService.clearCache();
@@ -1249,6 +1255,10 @@ public class ScheduleService {
     }
 
     public ScheduleTrip adjustTrip(String tripId, AdjustTripRequest request, String callerRole) {
+        return adjustTrip(tripId, request, callerRole, "OC");
+    }
+
+    public ScheduleTrip adjustTrip(String tripId, AdjustTripRequest request, String callerRole, String callerUserId) {
         scheduleLock.lock();
         try {
             ScheduleTrip trip = tripRepository.findById(tripId)
@@ -1380,7 +1390,7 @@ public class ScheduleService {
                 trip.setPendingOccupancyEnd(targetEndM);
                 ScheduleTrip saved = tripRepository.save(trip);
                 try {
-                    pushModificationApprovalTask(saved, callerRole);
+                    pushModificationApprovalTask(saved, callerUserId);
                 } catch (Exception ex) {
                     clearPendingModification(saved);
                     tripRepository.save(saved);
@@ -1425,7 +1435,7 @@ public class ScheduleService {
         }
     }
 
-    private void pushModificationApprovalTask(ScheduleTrip trip, String triggeredBy) {
+    private void pushModificationApprovalTask(ScheduleTrip trip, String requesterUserId) {
         Map<String, Object> metadata = new HashMap<>();
         metadata.put("operation", "MODIFICATION");
         metadata.put("requestedRouteName", trip.getPendingRouteName());
@@ -1443,13 +1453,13 @@ public class ScheduleService {
                 + " (" + trip.getPendingStartTime() + " – " + trip.getPendingEndTime()
                 + "), train " + trip.getPendingAssignedTrainId() + ". Reason: " + trip.getPendingChangeReason());
         payload.put("priority", "HIGH");
-        payload.put("requestedBy", hasText(triggeredBy) ? triggeredBy.replace("ROLE_", "") : "OC");
+        payload.put("requestedBy", hasText(requesterUserId) ? requesterUserId : "OC");
         payload.put("metadata", metadata);
 
         var requestSpec = loadBalancedRestClient.post()
                 .uri("http://approver-service/api/approver/tasks/submit")
-                .header("X-User-Id", "schedule-service")
-                .header("X-User-Role", "SADA");
+                .header("X-User-Id", hasText(requesterUserId) ? requesterUserId : "schedule-service")
+                .header("X-User-Role", "OC");
         if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
             requestSpec.header("X-Gateway-Secret", internalServiceSecret);
         }
