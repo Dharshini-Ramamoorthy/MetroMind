@@ -568,8 +568,11 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
     async function handleAdjust(id, f) {
         try {
             await apiFetch(`/schedule/trips/${id}/adjust`, { method: "PATCH", body: JSON.stringify(f) });
+            const isPlannedModification = String(adjusting?.status || "").toUpperCase() === "PLANNED";
             setAdjusting(null);
-            showToast(adjusting?.status === "PLANNED" ? "Modification submitted to SADA for approval." : "Proposed trip updated successfully.");
+            showToast(isPlannedModification
+                ? "Request sent to SADA for approval. The current schedule remains active until SADA approves the changes."
+                : "Proposed trip updated successfully.");
             await load(false);
         }
         catch (e) {
