@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { CheckCircle, Plus, X, ChevronDown, Train, RefreshCw, Clock, Calendar, Trash2, Loader2, LayoutGrid, List, AlertCircle, Info, Zap, Activity, ShieldCheck, Cpu, Send, AlertTriangle } from "lucide-react";
+import { CheckCircle, Plus, X, ChevronDown, Train, RefreshCw, Clock, Calendar, Loader2, LayoutGrid, List, AlertCircle, Info, Zap, Activity, ShieldCheck, Cpu, Send, AlertTriangle } from "lucide-react";
 import SharedHeader from "./SharedHeader";
 import SharedFooter from "./SharedFooter";
 import { getCached, setCached } from "./dataCache";
@@ -120,7 +120,7 @@ function StatusBadge({ status, source }) {
     </span>);
 }
 // ─── Vertical Train Column Gantt Block ────────────────────────────────────────
-function VerticalGanttBlock({ trip, isToday, windowStartMin, windowTotalMin, canAdjust, onAdjust, onDelete, onNavigate, }) {
+function VerticalGanttBlock({ trip, isToday, windowStartMin, windowTotalMin, canAdjust, onAdjust, onNavigate, }) {
     const [popover, setPopover] = useState(false);
     const ref = useRef(null);
     const isReforecast = trip.source === "AI_REFORECAST";
@@ -149,8 +149,7 @@ function VerticalGanttBlock({ trip, isToday, windowStartMin, windowTotalMin, can
         document.addEventListener("mousedown", handler);
         return () => document.removeEventListener("mousedown", handler);
     }, [popover]);
-    const canDelete = canAdjust && (trip.status === "PROPOSED" || trip.status === "CHANGES_REQUESTED");
-    const canEdit = canAdjust && (trip.status === "PROPOSED" || trip.status === "PLANNED" || trip.status === "CHANGES_REQUESTED");
+    const canEdit = canAdjust && (trip.status === "PROPOSED" || (trip.status === "PLANNED" && trip.pendingModificationStatus !== "PENDING") || trip.status === "CHANGES_REQUESTED");
     return (<div ref={ref} style={{ position: "absolute", top: topPx, height: blockHeight, left: "4%", width: "92%", zIndex: popover ? 40 : 10 }}>
       <button onClick={() => setPopover(p => !p)} style={{
             width: "100%", height: "100%", borderRadius: 10,
@@ -222,19 +221,13 @@ function VerticalGanttBlock({ trip, isToday, windowStartMin, windowTotalMin, can
                 }}>
                 Modify Schedule
               </button>)}
-            {canDelete && (<button onClick={() => { setPopover(false); onDelete(trip); }} style={{
-                    width: "100%", fontFamily: SANS, fontSize: 11, fontWeight: 700,
-                    color: rose, background: "#FEF2F2", border: `1px solid #FECACA`, borderRadius: 8,
-                    padding: "6px 0", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 4,
-                }}>
-                <Trash2 size={11}/> Remove Trip
-              </button>)}
+
           </div>
         </div>)}
     </div>);
 }
 // ─── Service Band List View ───────────────────────────────────────────────────
-function ServiceBandList({ trips, canAdjust, onAdjust, onDelete }) {
+function ServiceBandList({ trips, canAdjust, onAdjust }) {
     const bands = [
         { label: "Early Morning Service (05:00 – 08:00)", trips: trips.filter(t => (t.startMinutes || parseTimeToMinutes(t.startTime)) < 8 * 60) },
         { label: "Morning Peak Window (08:00 – 10:00)", trips: trips.filter(t => { const m = t.startMinutes || parseTimeToMinutes(t.startTime); return m >= 8 * 60 && m < 10 * 60; }) },
@@ -259,8 +252,7 @@ function ServiceBandList({ trips, canAdjust, onAdjust, onDelete }) {
                   </span>
                   <div><StatusBadge status={trip.status}/></div>
                   <div style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                    {canAdjust && (trip.status === "PROPOSED" || trip.status === "PLANNED" || trip.status === "CHANGES_REQUESTED") && (<button onClick={() => onAdjust(trip)} style={{ fontFamily: SANS, fontSize: 10, fontWeight: 700, color: indigo, background: "#EEF2FF", border: "none", borderRadius: 6, padding: "3px 8px", cursor: "pointer" }}>Edit</button>)}
-                    {canAdjust && (trip.status === "PROPOSED" || trip.status === "CHANGES_REQUESTED") && (<button onClick={() => onDelete(trip)} style={{ fontFamily: SANS, fontSize: 10, fontWeight: 700, color: rose, background: "#FEF2F2", border: "none", borderRadius: 6, padding: "3px 8px", cursor: "pointer" }}><Trash2 size={11}/></button>)}
+                    {canAdjust && (trip.status === "PROPOSED" || (trip.status === "PLANNED" && trip.pendingModificationStatus !== "PENDING") || trip.status === "CHANGES_REQUESTED") && (<button onClick={() => onAdjust(trip)} style={{ fontFamily: SANS, fontSize: 10, fontWeight: 700, color: indigo, background: "#EEF2FF", border: "none", borderRadius: 6, padding: "3px 8px", cursor: "pointer" }}>Edit</button>)}
                   </div>
                 </div>);
             })}
@@ -376,7 +368,7 @@ function AdjustModal({ trip, onClose, onSubmit }) {
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 18 }}>
           <div>
             <h3 style={{ fontFamily: DISPLAY, fontSize: 16, fontWeight: 800, color: heading }}>Modify Schedule — {trip.tripCode}</h3>
-            <p style={{ fontFamily: SANS, fontSize: 11, color: muted }}>{trip.status === "PLANNED" ? "Live correction — applies immediately." : "Edits proposed draft before approval."}</p>
+            <p style={{ fontFamily: SANS, fontSize: 11, color: muted }}>{trip.status === "PLANNED" ? "Modification will be sent to SADA for approval. The current schedule remains active until approval." : "Edits proposed draft before approval."}</p>
           </div>
           <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer" }}><X size={16} color={muted}/></button>
         </div>
@@ -414,7 +406,7 @@ function AdjustModal({ trip, onClose, onSubmit }) {
           <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
             <button onClick={onClose} style={{ flex: 1, fontFamily: SANS, fontSize: 12, color: body, background: "#F1F5F9", border: "none", borderRadius: 10, padding: "10px 0", cursor: "pointer" }}>Cancel</button>
             <button onClick={handleSubmit} style={{ flex: 2, fontFamily: SANS, fontSize: 12, fontWeight: 700, color: "#fff", background: indigo, border: "none", borderRadius: 10, padding: "10px 0", cursor: "pointer" }}>
-              {trip.status === "PLANNED" ? "Save Live Correction" : "Save Adjustment"}
+              {trip.status === "PLANNED" ? "Submit for SADA Approval" : "Save Adjustment"}
             </button>
           </div>
         </div>
@@ -562,16 +554,6 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
             setGenerating(false);
         }
     }
-    async function handleDelete(trip) {
-        try {
-            await apiFetch(`/schedule/trips/${trip.id}`, { method: "DELETE", body: JSON.stringify({ reason: "Removed from Schedule page" }) });
-            showToast(`${trip.tripCode} removed.`);
-            await load(false);
-        }
-        catch (e) {
-            showToast(`Remove failed: ${e.message}`, true);
-        }
-    }
     async function handlePropose(f) {
         try {
             await apiFetch("/schedule/propose", { method: "POST", body: JSON.stringify({ ...f, source: "MANUAL" }) });
@@ -587,7 +569,7 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
         try {
             await apiFetch(`/schedule/trips/${id}/adjust`, { method: "PATCH", body: JSON.stringify(f) });
             setAdjusting(null);
-            showToast(`Trip schedule updated successfully.`);
+            showToast(adjusting?.status === "PLANNED" ? "Modification submitted to SADA for approval." : "Proposed trip updated successfully.");
             await load(false);
         }
         catch (e) {
@@ -920,7 +902,7 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
                       </div>
 
                       {/* Render vertical blocks for each trip on this train */}
-                      {col.trips.map(trip => (<VerticalGanttBlock key={trip.id} trip={trip} isToday={isToday} windowStartMin={SERVICE_START_MIN} windowTotalMin={FULL_DAY_MINUTES} canAdjust={canAct} onAdjust={setAdjusting} onDelete={handleDelete} onNavigate={onNavigate}/>))}
+                      {col.trips.map(trip => (<VerticalGanttBlock key={trip.id} trip={trip} isToday={isToday} windowStartMin={SERVICE_START_MIN} windowTotalMin={FULL_DAY_MINUTES} canAdjust={canAct} onAdjust={setAdjusting} onNavigate={onNavigate}/>))}
                     </div>))}
                 </div>
               </div>
