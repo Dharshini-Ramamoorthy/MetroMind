@@ -13,14 +13,16 @@ RUN mvn clean package -DskipTests -B
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
 
-RUN addgroup -S kmrl && adduser -S kmrl -G kmrl \
+RUN apk add --no-cache su-exec \
+    && addgroup -S kmrl \
+    && adduser -S kmrl -G kmrl \
     && mkdir -p /app/cof-uploads \
     && chown -R kmrl:kmrl /app/cof-uploads
 
-USER kmrl:kmrl
-
 COPY --from=builder /build/target/*.jar app.jar
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 8084
 
-ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-jar", "app.jar"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
