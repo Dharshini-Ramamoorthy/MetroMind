@@ -104,6 +104,7 @@ public class AlertServiceImpl implements AlertService {
         }
 
         List<Alert> result = new ArrayList<>(notifications.values());
+        result.removeIf(notification -> !isVisible(notification, role, userId));
         result.sort(Comparator.comparing(Alert::getCreatedAt,
                 Comparator.nullsLast(Comparator.reverseOrder())));
         return result;

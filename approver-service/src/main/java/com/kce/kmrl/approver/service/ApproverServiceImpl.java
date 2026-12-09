@@ -259,10 +259,15 @@ public class ApproverServiceImpl implements ApproverService {
                     "Approval decision could not be recorded in history; the decision was not completed.", historyFailure);
         }
 
+        String decisionTitle = switch (newStatus) {
+            case APPROVED -> "Request approved: ";
+            case REJECTED -> "Request rejected: ";
+            case CHANGES_REQUESTED -> "Changes requested for: ";
+            default -> "Approval updated: ";
+        };
         sendNotification("approval-decision:" + taskId + ":" + newStatus,
                 "APPROVAL_" + newStatus.name(),
-                "Request " + newStatus.name().replace('_', ' ').toLowerCase() + ": "
-                        + safeText(claimed.getTitle(), taskId),
+                decisionTitle + safeText(claimed.getTitle(), taskId),
                 safeText(decision.getComments(), "Your approval request has been updated."),
                 claimed.getRequestedBy(), null, taskId);
 
