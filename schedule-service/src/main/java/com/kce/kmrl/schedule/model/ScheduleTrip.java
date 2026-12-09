@@ -51,6 +51,24 @@ public class ScheduleTrip {
     private Integer delayMinutes;
     private Integer actualEndMinutes;
 
+    private String pendingModificationStatus;
+    private String pendingRouteName;
+    private String pendingAssignedTrainId;
+    private String pendingAssignedTrainName;
+    private String pendingStartTime;
+    private String pendingEndTime;
+    private Integer pendingStartMinutes;
+    private Integer pendingEndMinutes;
+    private String pendingAssignmentReason;
+    private String pendingChangeReason;
+    private String pendingChangedBy;
+    private Instant pendingChangedAt;
+    private String pendingTrackId;
+    private String pendingSectionIds;
+    private String pendingPlatformId;
+    private Integer pendingOccupancyStart;
+    private Integer pendingOccupancyEnd;
+
     public ScheduleTrip() {
     }
 
@@ -158,4 +176,39 @@ public class ScheduleTrip {
 
     public Integer getActualEndMinutes() { return actualEndMinutes; }
     public void setActualEndMinutes(Integer actualEndMinutes) { this.actualEndMinutes = actualEndMinutes; }
+
+    public String getPendingModificationStatus() { return pendingModificationStatus; }
+    public void setPendingModificationStatus(String value) { this.pendingModificationStatus = value; }
+    public String getPendingRouteName() { return pendingRouteName; }
+    public void setPendingRouteName(String value) { this.pendingRouteName = value; }
+    public String getPendingAssignedTrainId() { return pendingAssignedTrainId; }
+    public void setPendingAssignedTrainId(String value) { this.pendingAssignedTrainId = value; }
+    public String getPendingAssignedTrainName() { return pendingAssignedTrainName; }
+    public void setPendingAssignedTrainName(String value) { this.pendingAssignedTrainName = value; }
+    public String getPendingStartTime() { return pendingStartTime; }
+    public void setPendingStartTime(String value) { this.pendingStartTime = value; }
+    public String getPendingEndTime() { return pendingEndTime; }
+    public void setPendingEndTime(String value) { this.pendingEndTime = value; }
+    public Integer getPendingStartMinutes() { return pendingStartMinutes; }
+    public void setPendingStartMinutes(Integer value) { this.pendingStartMinutes = value; }
+    public Integer getPendingEndMinutes() { return pendingEndMinutes; }
+    public void setPendingEndMinutes(Integer value) { this.pendingEndMinutes = value; }
+    public String getPendingAssignmentReason() { return pendingAssignmentReason; }
+    public void setPendingAssignmentReason(String value) { this.pendingAssignmentReason = value; }
+    public String getPendingChangeReason() { return pendingChangeReason; }
+    public void setPendingChangeReason(String value) { this.pendingChangeReason = value; }
+    public String getPendingChangedBy() { return pendingChangedBy; }
+    public void setPendingChangedBy(String value) { this.pendingChangedBy = value; }
+    public Instant getPendingChangedAt() { return pendingChangedAt; }
+    public void setPendingChangedAt(Instant value) { this.pendingChangedAt = value; }
+    public String getPendingTrackId() { return pendingTrackId; }
+    public void setPendingTrackId(String value) { this.pendingTrackId = value; }
+    public String getPendingSectionIds() { return pendingSectionIds; }
+    public void setPendingSectionIds(String value) { this.pendingSectionIds = value; }
+    public String getPendingPlatformId() { return pendingPlatformId; }
+    public void setPendingPlatformId(String value) { this.pendingPlatformId = value; }
+    public Integer getPendingOccupancyStart() { return pendingOccupancyStart; }
+    public void setPendingOccupancyStart(Integer value) { this.pendingOccupancyStart = value; }
+    public Integer getPendingOccupancyEnd() { return pendingOccupancyEnd; }
+    public void setPendingOccupancyEnd(Integer value) { this.pendingOccupancyEnd = value; }
 }
