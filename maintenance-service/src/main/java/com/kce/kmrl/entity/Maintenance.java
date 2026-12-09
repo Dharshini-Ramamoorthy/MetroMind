@@ -29,7 +29,6 @@ public class Maintenance {
     private boolean approvalSubmissionFailed = false;
     private boolean approvalSubmitted = false;
     private String approvalIdempotencyKey;
-    private String approvalRequestedByUserId;
     private boolean fleetStatusSyncFailed = false;
     private String pendingFleetStatus;
     private Instant activationClaimedAt;
@@ -78,8 +77,6 @@ public class Maintenance {
     public void setApprovalSubmitted(boolean approvalSubmitted) { this.approvalSubmitted = approvalSubmitted; }
     public String getApprovalIdempotencyKey() { return approvalIdempotencyKey; }
     public void setApprovalIdempotencyKey(String approvalIdempotencyKey) { this.approvalIdempotencyKey = approvalIdempotencyKey; }
-    public String getApprovalRequestedByUserId() { return approvalRequestedByUserId; }
-    public void setApprovalRequestedByUserId(String value) { this.approvalRequestedByUserId = value; }
     public boolean isFleetStatusSyncFailed() { return fleetStatusSyncFailed; }
     public void setFleetStatusSyncFailed(boolean fleetStatusSyncFailed) { this.fleetStatusSyncFailed = fleetStatusSyncFailed; }
     public String getPendingFleetStatus() { return pendingFleetStatus; }
