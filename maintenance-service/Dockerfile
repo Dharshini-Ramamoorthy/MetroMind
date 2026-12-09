@@ -13,7 +13,10 @@ RUN mvn clean package -DskipTests -B
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
 
-RUN addgroup -S kmrl && adduser -S kmrl -G kmrl
+RUN addgroup -S kmrl && adduser -S kmrl -G kmrl \
+    && mkdir -p /app/cof-uploads \
+    && chown -R kmrl:kmrl /app/cof-uploads
+
 USER kmrl:kmrl
 
 COPY --from=builder /build/target/*.jar app.jar
