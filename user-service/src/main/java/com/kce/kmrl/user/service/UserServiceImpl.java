@@ -112,31 +112,68 @@ public class UserServiceImpl implements UserService {
             throw new RuntimeException(UserConstants.ERR_EMAIL_TAKEN);
         }
 
-        Optional<PendingRegistration> existingOpt = pendingRegistrationRepository.findByUsernameAndStatus(username, RegistrationStatus.PENDING);
-        if (existingOpt.isEmpty()) {
-            existingOpt = pendingRegistrationRepository.findByEmailAndStatus(email, RegistrationStatus.PENDING);
+        Optional<PendingRegistration> usernameRegistration = pendingRegistrationRepository.findByUsername(username);
+        Optional<PendingRegistration> emailRegistration = pendingRegistrationRepository.findByEmail(email);
+
+        if (usernameRegistration.isPresent()
+                && !usernameRegistration.get().getEmail().equalsIgnoreCase(email)) {
+            throw new RuntimeException(UserConstants.ERR_USERNAME_TAKEN);
         }
+        if (emailRegistration.isPresent()
+                && !emailRegistration.get().getUsername().equalsIgnoreCase(username)) {
+            throw new RuntimeException(UserConstants.ERR_EMAIL_TAKEN);
+        }
+
+        Optional<PendingRegistration> existingOpt = usernameRegistration.isPresent()
+                ? usernameRegistration
+                : emailRegistration;
 
         if (existingOpt.isPresent()) {
             PendingRegistration existing = existingOpt.get();
-            if (existing.getApprovalTaskId() == null || "SUBMISSION_FAILED".equals(existing.getApprovalTaskId())) {
-                log.info("Pending registration for {} previously failed submission. Resubmitting approval task...", username);
-                existing.setPassword(passwordEncoder.encode(signUpRequest.getPassword()));
-                existing.setRequestedRole(requestedRole);
-                existing = pendingRegistrationRepository.save(existing);
-                submitApprovalTask(existing);
-                try {
-                    emailService.sendRegistrationSubmittedEmail(existing.getEmail(), existing.getUsername());
-                } catch (Exception e) {
-                    log.warn("Registration-submitted email failed for {}: {}", existing.getEmail(), e.getMessage());
+
+            if (existing.getStatus() == RegistrationStatus.PENDING) {
+                if (existing.getApprovalTaskId() == null || "SUBMISSION_FAILED".equals(existing.getApprovalTaskId())) {
+                    log.info("Pending registration for {} previously failed submission. Resubmitting approval task...", username);
+                    existing.setPassword(passwordEncoder.encode(signUpRequest.getPassword()));
+                    existing.setRequestedRole(requestedRole);
+                    existing = pendingRegistrationRepository.save(existing);
+                    submitApprovalTask(existing);
+                    try {
+                        emailService.sendRegistrationSubmittedEmail(existing.getEmail(), existing.getUsername());
+                    } catch (Exception e) {
+                        log.warn("Registration-submitted email failed for {}: {}", existing.getEmail(), e.getMessage());
+                    }
+                    return;
                 }
-                return;
-            }
-            if (existing.getUsername().equalsIgnoreCase(username)) {
-                throw new RuntimeException(UserConstants.ERR_USERNAME_PENDING);
-            } else {
+                if (existing.getUsername().equalsIgnoreCase(username)) {
+                    throw new RuntimeException(UserConstants.ERR_USERNAME_PENDING);
+                }
                 throw new RuntimeException(UserConstants.ERR_EMAIL_PENDING);
             }
+
+            if (existing.getStatus() == RegistrationStatus.REJECTED) {
+                log.info("Reusing rejected registration record for {} and creating a new approval request.", username);
+                existing.setPassword(passwordEncoder.encode(signUpRequest.getPassword()));
+                existing.setRequestedRole(requestedRole);
+                existing.setStatus(RegistrationStatus.PENDING);
+                existing.setApprovalTaskId(null);
+                existing.setCreatedAt(LocalDateTime.now());
+                existing = pendingRegistrationRepository.save(existing);
+                submitApprovalTask(existing);
+
+                final String resubmittedEmail = existing.getEmail();
+                final String resubmittedUsername = existing.getUsername();
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        emailService.sendRegistrationSubmittedEmail(resubmittedEmail, resubmittedUsername);
+                    } catch (Exception e) {
+                        log.warn("Registration-submitted email failed for {}: {}", resubmittedEmail, e.getMessage());
+                    }
+                });
+                return;
+            }
+
+            throw new RuntimeException(UserConstants.ERR_USERNAME_TAKEN);
         }
 
         PendingRegistration pending = new PendingRegistration(
