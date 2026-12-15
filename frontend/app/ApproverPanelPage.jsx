@@ -686,7 +686,18 @@ export default function ApproverPanelPage({ isSignedIn, userRole, userName, onNa
 
     const roleFilteredHistory = useMemo(() => {
         if (isAdmin) {
-            return history.filter(h => h.requestType === "USER_REGISTRATION" || String(h.title || "").toUpperCase().includes("REGISTRATION") || String(h.title || "").toUpperCase().includes("USER"));
+            return history.filter(h => {
+                const isRegistration = h.requestType === "USER_REGISTRATION" ||
+                    String(h.title || "").toUpperCase().includes("REGISTRATION") ||
+                    String(h.title || "").toUpperCase().includes("USER");
+
+                const isObsoleteFailedCallback =
+                    h.requestType === "USER_REGISTRATION" &&
+                    h.callbackStatus === "FAILED" &&
+                    /Registration request not found/i.test(h.callbackError || "");
+
+                return isRegistration && !isObsoleteFailedCallback;
+            });
         }
         if (isSada) {
             return history.filter(h => h.requestType !== "USER_REGISTRATION" && !String(h.title || "").toUpperCase().includes("REGISTRATION") && !String(h.title || "").toUpperCase().includes("USER"));
