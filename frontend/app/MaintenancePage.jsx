@@ -389,12 +389,10 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
     const visibleResolved = (isNarrowedByUser || showAllResolved) ? resolved : resolved.slice(0, RECENT_RESOLVED_LIMIT);
     const hiddenResolvedCount = (isNarrowedByUser || showAllResolved) ? 0 : Math.max(0, resolved.length - RECENT_RESOLVED_LIMIT);
     const filteredRecords = [...unresolved, ...visibleResolved].sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    // Maintenance page mirrors Schedule page's role rules, inverted:
-    // MaintenanceController's POST /tickets and PATCH /tickets/{id}/status
-    // are @PreAuthorize("hasAnyRole('MDS','SADA')") on the backend - OC
-    // (Operations Controller) is read-only here, same as MDS is read-only
-    // on the Schedule page's "Propose Timetable Run" action.
-    const canManage = userRole === "ROLE_MDS" || userRole === "MDS";
+    // The frontend normalizes backend MDS to ROLE_MAINTENANCE_MANAGER
+    // in App.jsx. Only that normalized role can create, cancel, or manage
+    // maintenance job cards; ADMIN and all other roles remain read-only.
+    const canManage = userRole === "ROLE_MAINTENANCE_MANAGER";
     return (<div style={{ minHeight: "100vh", background: "#F8FAFC", display: "flex", flexDirection: "column" }}>
       <SharedHeader activePage="maintenance" isSignedIn={isSignedIn} onNavigate={onNavigate} onLogOut={onLogOut} userName={userName} userRole={userRole}/>
 
