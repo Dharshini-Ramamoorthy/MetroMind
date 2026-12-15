@@ -23,6 +23,7 @@ const SANS    = "'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto,
 const MONO    = "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Courier New', monospace";
 function StatusBadge({ status, trainPulled }) {
     const cfg = {
+        SCHEDULED: { bg: "rgba(59,130,246,0.1)", color: "#1D4ED8", icon: <Clock size={10}/>, label: "SCHEDULED" },
         OPEN: { bg: "rgba(0,150,136,0.1)", color: teal, icon: <Wrench size={10}/>, label: "OPEN" },
         IN_PROGRESS: { bg: "rgba(245,158,11,0.12)", color: "#92400E", icon: <Clock size={10}/>, label: "IN PROGRESS" },
         // Same violet used for "pending approval" elsewhere in the app
@@ -101,7 +102,7 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
                             prio = "Medium";
                     }
                     let st = "IN_PROGRESS";
-                    const VALID_STATUSES = ["OPEN", "IN_PROGRESS", "PENDING_CLOSURE", "COMPLETED", "REJECTED", "CANCELLED"];
+                    const VALID_STATUSES = ["OPEN", "SCHEDULED", "IN_PROGRESS", "PENDING_CLOSURE", "COMPLETED", "REJECTED", "CANCELLED"];
                     if (item.status) {
                         const s = String(item.status).toUpperCase();
                         if (VALID_STATUSES.includes(s))
@@ -227,12 +228,11 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
         };
         try {
-            const response = await fetch(`${MAINTENANCE_API_BASE_URL}/tickets/${id}/status`, {
+            const response = await fetch(`${MAINTENANCE_API_BASE_URL}/tickets/${id}/cancel`, {
                 method: "PATCH",
                 headers,
                 body: JSON.stringify({
-                    status: "CANCELLED",
-                    approverComments: `Ticket cancelled by ${userName}`,
+                    comments: `Ticket cancelled by ${userName}`,
                 }),
             });
             if (response.ok) {
@@ -498,19 +498,19 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
                       <td style={{ padding: "14px 20px" }}>
                         {!canManage ? (<span style={{ fontFamily: SANS, fontSize: 11.5, color: inkM, fontStyle: "italic" }} title="Only Maintenance Supervisors and System Admins can act on maintenance tickets.">
                             Read-only
-                          </span>) : rec.status === "IN_PROGRESS" || rec.status === "OPEN" ? (<div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          </span>) : (rec.status === "IN_PROGRESS" || rec.status === "OPEN" || rec.status === "SCHEDULED") ? (<div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                             <button onClick={() => openCofModal(rec.id)} style={{
                     padding: "5px 12px", borderRadius: 7, border: "none", background: teal,
                     fontFamily: SANS, fontSize: 11.5, fontWeight: 700, color: "#fff", cursor: "pointer",
                 }}>
                               File CoF
                             </button>
-                            <button onClick={() => handleCancelTicket(rec.id)} style={{
+                            {(rec.status === "OPEN" || rec.status === "SCHEDULED") && !rec.trainPulled && <button onClick={() => handleCancelTicket(rec.id)} style={{
                     padding: "5px 12px", borderRadius: 7, border: `1px solid ${bd}`, background: "#fff",
                     fontFamily: SANS, fontSize: 11.5, fontWeight: 600, color: rose, cursor: "pointer",
                 }}>
                               Cancel
-                            </button>
+                            </button>}
                           </div>) : rec.status === "PENDING_CLOSURE" ? (<div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
                             <span style={{ fontFamily: SANS, fontSize: 11.5, color: "#7C3AED", fontWeight: 700 }}>
                               Awaiting SADA Approval
