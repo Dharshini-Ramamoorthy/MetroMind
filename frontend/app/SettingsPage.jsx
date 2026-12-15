@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { User, Mail, Lock, Eye, EyeOff, CheckCircle, AlertCircle, Shield, ArrowLeft, Save, Loader2 } from "lucide-react";
 import SharedHeader from "./SharedHeader";
 import SharedFooter from "./SharedFooter";
+import { PASSWORD_POLICY_MESSAGE, getPasswordChecks, isPasswordValid } from "./passwordPolicy";
 // ─── Design Tokens ─────────────────────────────────────────────────────────────
 const teal = "#009688";
 const tealDk = "#00786B";
@@ -53,20 +54,10 @@ function getAvatarGradient(name) {
 function getPasswordStrength(pw) {
     if (!pw)
         return { score: 0, label: "", color: line };
-    let score = 0;
-    if (pw.length >= 8)
-        score++;
-    if (pw.length >= 12)
-        score++;
-    if (/[A-Z]/.test(pw))
-        score++;
-    if (/[0-9]/.test(pw))
-        score++;
-    if (/[^A-Za-z0-9]/.test(pw))
-        score++;
-    if (score <= 1)
+    const score = getPasswordChecks(pw).filter(([, met]) => met).length;
+    if (score <= 2)
         return { score, label: "Weak", color: rose };
-    if (score <= 3)
+    if (score <= 4)
         return { score, label: "Medium", color: amber };
     return { score, label: "Strong", color: emerald };
 }
@@ -265,12 +256,10 @@ export default function SettingsPage({ isSignedIn, onNavigate, onLogOut, userNam
         const errors = {};
         if (!pwForm.current)
             errors.current = "Current password is required.";
-        if (!pwForm.newPw || pwForm.newPw.length < 6)
-            errors.newPw = "New password must be at least 6 characters.";
+        if (!isPasswordValid(pwForm.newPw))
+            errors.newPw = PASSWORD_POLICY_MESSAGE;
         if (pwForm.newPw !== pwForm.confirm)
             errors.confirm = "Passwords do not match.";
-        if (pwStrength.score < 2)
-            errors.newPw = "Password is too weak. Add numbers and uppercase letters.";
         if (Object.keys(errors).length > 0) {
             setPwErrors(errors);
             return;
@@ -432,7 +421,7 @@ export default function SettingsPage({ isSignedIn, onNavigate, onLogOut, userNam
                   {showPw.current ? <EyeOff size={15} color={inkM}/> : <Eye size={15} color={inkM}/>}
                 </button>}/>
 
-            <FieldInput id="newPassword" label="New Password" type={showPw.newPw ? "text" : "password"} value={pwForm.newPw} onChange={v => setPwForm(f => ({ ...f, newPw: v }))} placeholder="At least 6 characters" icon={<Lock size={15} color={inkM}/>} error={pwErrors.newPw} rightElement={<button type="button" onClick={() => setShowPw(s => ({ ...s, newPw: !s.newPw }))} style={{ background: "none", border: "none", cursor: "pointer", padding: 2 }}>
+            <FieldInput id="newPassword" label="New Password" type={showPw.newPw ? "text" : "password"} value={pwForm.newPw} onChange={v => setPwForm(f => ({ ...f, newPw: v }))} placeholder="Enter a strong password" icon={<Lock size={15} color={inkM}/>} error={pwErrors.newPw} rightElement={<button type="button" onClick={() => setShowPw(s => ({ ...s, newPw: !s.newPw }))} style={{ background: "none", border: "none", cursor: "pointer", padding: 2 }}>
                   {showPw.newPw ? <EyeOff size={15} color={inkM}/> : <Eye size={15} color={inkM}/>}
                 </button>}/>
 
@@ -447,7 +436,7 @@ export default function SettingsPage({ isSignedIn, onNavigate, onLogOut, userNam
                 </div>
                 <p style={{ fontFamily: SANS, fontSize: 11.5, color: pwStrength.color, fontWeight: 600, margin: 0 }}>
                   {pwStrength.label} password
-                  {pwStrength.score < 3 && " — add uppercase letters, numbers, and symbols."}
+                  {pwStrength.score < 6 && " — meet all password requirements below."}
                 </p>
               </div>)}
 
@@ -460,12 +449,7 @@ export default function SettingsPage({ isSignedIn, onNavigate, onLogOut, userNam
               <p style={{ fontFamily: SANS, fontSize: 11.5, fontWeight: 700, color: inkM, marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.04em" }}>
                 Password Requirements
               </p>
-              {[
-            ["At least 6 characters", pwForm.newPw.length >= 6],
-            ["At least one uppercase letter", /[A-Z]/.test(pwForm.newPw)],
-            ["At least one number", /[0-9]/.test(pwForm.newPw)],
-            ["At least one special character", /[^A-Za-z0-9]/.test(pwForm.newPw)],
-        ].map(([label, met]) => (<div key={label} style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 3 }}>
+              {getPasswordChecks(pwForm.newPw).map(([label, met]) => (<div key={label} style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 3 }}>
                   <div style={{
                 width: 14, height: 14, borderRadius: "50%",
                 background: met ? emerald : line,
