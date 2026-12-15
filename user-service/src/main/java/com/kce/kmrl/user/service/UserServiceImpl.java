@@ -13,6 +13,7 @@ import com.kce.kmrl.user.entity.User;
 import com.kce.kmrl.user.repository.PendingRegistrationRepository;
 import com.kce.kmrl.user.repository.UserRepository;
 import com.kce.kmrl.user.util.UserConstants;
+import com.kce.kmrl.user.util.PasswordPolicy;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -96,6 +97,7 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional
     public void submitRegistration(SignupRequest signUpRequest) {
+        PasswordPolicy.validate(signUpRequest.getPassword());
         String username = signUpRequest.getUsername().trim();
         String email = signUpRequest.getEmail().trim();
 
@@ -308,6 +310,7 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional
     public void processResetPassword(ResetPasswordRequest request) throws Exception {
+        PasswordPolicy.validate(request.getNewPassword());
         Optional<User> userOptional = userRepository.findByResetPasswordToken(request.getToken());
 
         if (userOptional.isEmpty()) {
@@ -362,6 +365,7 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional
     public void changePassword(Long userId, ChangePasswordRequest request) {
+        PasswordPolicy.validate(request.getNewPassword());
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new RuntimeException(UserConstants.ERR_USER_NOT_FOUND));
 
