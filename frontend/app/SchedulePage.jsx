@@ -442,63 +442,29 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
             const token = getAuthToken();
             const headers = { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 
-            const [tripsRes, historyRes] = await Promise.allSettled([
-                fetch(`${API_BASE}/schedule/trips/date/${selectedDate}`, { headers }),
-                fetch(`${ROOT_API_BASE}/api/approver/history`, { headers }),
-            ]);
+            const tripsRes = await fetch(`${API_BASE}/schedule/trips/date/${selectedDate}`, { headers });
 
-            if (tripsRes.status !== "fulfilled") {
-                throw new Error("Schedule service could not be reached. Existing schedule data has been preserved.");
+            if (!tripsRes.ok) {
+                throw new Error(`Unable to load schedule (${tripsRes.status}). Please retry.`);
             }
-            if (!tripsRes.value.ok) {
-                throw new Error(`Unable to load schedule (${tripsRes.value.status}). Please retry.`);
-            }
-            const data = await tripsRes.value.json();
+            const data = await tripsRes.json();
             if (!Array.isArray(data)) {
                 throw new Error("Schedule service returned an invalid response. Existing schedule data has been preserved.");
             }
 
-            let historyList = [];
-            if (historyRes.status === "fulfilled" && historyRes.value.ok) {
-                const historyPayload = await historyRes.value.json();
-                historyList = Array.isArray(historyPayload) ? historyPayload : [];
-            }
-
-            // Check if there is an approval/rejection decision for this serviceDate
-            const dateHistory = Array.isArray(historyList)
-                ? historyList.filter(h => String(h.title || "").includes(selectedDate) || String(h.taskId || "").includes(selectedDate))
-                : [];
-            const sortedRecords = dateHistory.length > 0
-                ? dateHistory.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime())
-                : [];
-            const latestRecord = sortedRecords[0] || null;
-            const latestDecision = latestRecord?.decision || null;
-            const latestComments = latestRecord?.comments || null;
-            setDateDecision(latestDecision);
-            setDecisionComments(latestComments);
+            // The schedule service is the source of truth for the currently generated
+            // schedule. Approval history is date-scoped and may belong to an older
+            // generation, so it must never rewrite the status of newly generated trips.
+            const currentChanges = data.filter(trip =>
+                String(trip.status || "").toUpperCase() === "CHANGES_REQUESTED"
+            );
+            setDateDecision(currentChanges.length > 0 ? "CHANGES_REQUESTED" : null);
+            setDecisionComments(
+                currentChanges.find(trip => trip.changeReason)?.changeReason || null
+            );
 
             if (data && data.length > 0) {
-                const isChangesRequested = latestDecision === "CHANGES_REQUESTED" || latestDecision === "REQUEST_CHANGES";
-                const isApproved = latestDecision === "APPROVED";
-                const isRejected = latestDecision === "REJECTED";
-
-                const reconciled = data.map(trip => {
-                    if (isChangesRequested) {
-                        // When SADA has requested changes, reflect CHANGES_REQUESTED instead of REJECTED
-                        if (trip.status === "PROPOSED" || trip.status === "REJECTED" || trip.status === "CANCELLED") {
-                            return { ...trip, status: "CHANGES_REQUESTED", changeReason: latestComments || trip.changeReason };
-                        }
-                    } else if (isApproved && trip.status === "PROPOSED") {
-                        return { ...trip, status: "PLANNED" };
-                    } else if (isRejected) {
-                        if (trip.status === "PROPOSED" || trip.status === "CANCELLED") {
-                            return { ...trip, status: "REJECTED" };
-                        }
-                    }
-                    return trip;
-                });
-
-                const sorted = [...reconciled].sort((a, b) => {
+                const sorted = [...data].sort((a, b) => {
                     const am = a.startMinutes || parseTimeToMinutes(a.startTime);
                     const bm = b.startMinutes || parseTimeToMinutes(b.startTime);
                     return am - bm;
