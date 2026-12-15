@@ -95,6 +95,15 @@ public class MaintenanceController {
     }
 
     @PreAuthorize("hasRole('MDS')")
+    @PatchMapping("/tickets/{id}/cancel")
+    public ResponseEntity<MaintenanceResponse> cancelTicket(
+            @PathVariable String id,
+            @RequestBody(required = false) ApproverDecisionPayload body) {
+        String comments = body != null ? body.getComments() : null;
+        return ResponseEntity.ok(maintenanceService.cancelTicket(id, comments));
+    }
+
+    @PreAuthorize("hasRole('MDS')")
     @DeleteMapping("/tickets/{id}")
     public ResponseEntity<Void> deleteTicket(@PathVariable String id) {
         maintenanceService.deleteTicket(id);
