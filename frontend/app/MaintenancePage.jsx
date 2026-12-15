@@ -394,7 +394,7 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
     // are @PreAuthorize("hasAnyRole('MDS','SADA')") on the backend - OC
     // (Operations Controller) is read-only here, same as MDS is read-only
     // on the Schedule page's "Propose Timetable Run" action.
-    const canManage = userRole === "ROLE_MAINTENANCE_MANAGER" || userRole === "ROLE_ADMIN";
+    const canManage = userRole === "ROLE_MDS" || userRole === "MDS";
     return (<div style={{ minHeight: "100vh", background: "#F8FAFC", display: "flex", flexDirection: "column" }}>
       <SharedHeader activePage="maintenance" isSignedIn={isSignedIn} onNavigate={onNavigate} onLogOut={onLogOut} userName={userName} userRole={userRole}/>
 
