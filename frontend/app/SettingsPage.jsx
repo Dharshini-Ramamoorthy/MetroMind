@@ -59,6 +59,8 @@ function getPasswordStrength(pw) {
         return { score, label: "Weak", color: rose };
     if (score <= 4)
         return { score, label: "Medium", color: amber };
+    if (score < 6)
+        return { score, label: "Medium", color: amber };
     return { score, label: "Strong", color: emerald };
 }
 // ─── Input Field Component ────────────────────────────────────────────────────
@@ -428,7 +430,7 @@ export default function SettingsPage({ isSignedIn, onNavigate, onLogOut, userNam
             {/* Password Strength Bar */}
             {pwForm.newPw && (<div style={{ marginTop: -8 }}>
                 <div style={{ display: "flex", gap: 4, marginBottom: 4 }}>
-                  {[1, 2, 3, 4, 5].map(i => (<div key={i} style={{
+                  {[1, 2, 3, 4, 5, 6].map(i => (<div key={i} style={{
                     flex: 1, height: 4, borderRadius: 999,
                     background: i <= pwStrength.score ? pwStrength.color : line,
                     transition: "background 0.25s",
