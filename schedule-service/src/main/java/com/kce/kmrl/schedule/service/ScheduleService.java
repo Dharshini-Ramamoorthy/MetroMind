@@ -101,8 +101,8 @@ public class ScheduleService {
     @Value("${schedule.max-yard-reserve:3}")
     private int maxYardReserve;
 
-    @Value("${schedule.min-yard-reserve:2}")
-    private int minYardReserve;
+    @Value("${schedule.trip-duration-minutes:45}")
+    private int tripDurationMinutes;
 
     public ScheduleService(ScheduleTripRepository tripRepository,
                            DynamicScheduleEngine scheduleEngine,
@@ -224,7 +224,10 @@ public class ScheduleService {
             }
         }
 
-        final int TRIP_DURATION_MIN = 45;
+        if (tripDurationMinutes <= 0) {
+            throw new IllegalStateException("schedule.trip-duration-minutes must be greater than zero.");
+        }
+        final int tripDuration = tripDurationMinutes;
         final int DAY_START = TimeUtil.SERVICE_START_MIN;
         final int DAY_END = TimeUtil.SERVICE_END_MIN;
 
@@ -263,8 +266,8 @@ public class ScheduleService {
                 ? Math.min(maxDemandFleet, candidatePool.size())
                 : Math.min(fallbackPeakFleet, candidatePool.size());
 
-        int reserveCount = Math.min(maxYardReserve, Math.max(minYardReserve, candidatePool.size() - peakFleetCount));
-        reserveCount = Math.min(reserveCount, Math.max(0, candidatePool.size() - 1));
+        int surplusFleet = Math.max(0, candidatePool.size() - peakFleetCount);
+        int reserveCount = Math.min(maxYardReserve, surplusFleet);
 
         List<TrainAssetDto> activePool = new ArrayList<>(candidatePool.subList(0, candidatePool.size() - reserveCount));
         if (activePool.isEmpty()) {
@@ -326,9 +329,8 @@ public class ScheduleService {
                         forecastCache.getOrDefault(slotKey + 30, null)));
 
                 boolean isAiForecastAvailable = (forecast != null && forecast.getRecommendedHeadwaySeconds() > 0);
-                int peakFleetThreshold = Math.max(4, maxDemandFleet - 1);
                 boolean isPeakHour = isAiForecastAvailable
-                        ? forecast.getRecommendedFleetSize() >= peakFleetThreshold
+                        ? isPeakForecast(forecast)
                         : ((startM >= 7 * 60 && startM < 10 * 60 + 30) || (startM >= 17 * 60 && startM < 20 * 60));
                 boolean isEarlyMorning = startM < 7 * 60;
                 boolean isOffPeak = isAiForecastAvailable
@@ -354,7 +356,7 @@ public class ScheduleService {
                         ? Math.min(forecastFleet, activePool.size())
                         : (isPeakHour ? Math.min(fallbackPeakSlotFleet, activePool.size()) : Math.min(fallbackOffpeakSlotFleet, activePool.size()));
 
-                int endM = startM + TRIP_DURATION_MIN;
+                int endM = startM + tripDuration;
                 if (endM > 24 * 60) break;
 
                 long concurrentNow = trips.stream()
@@ -433,25 +435,25 @@ public class ScheduleService {
                                 trainParkedAt.put(tid, "ALUVA");
                                 int nextPeakMinute = forecastCache.entrySet().stream()
                                         .filter(entry -> entry.getKey() > startM && entry.getValue() != null)
-                                        .filter(entry -> entry.getValue().getRecommendedFleetSize() >= peakFleetThreshold)
+                                        .filter(entry -> isPeakForecast(entry.getValue()))
                                         .mapToInt(Map.Entry::getKey)
                                         .min()
                                         .orElse(DAY_END);
                                 trainParkedUntil.put(tid, nextPeakMinute);
                                 activeRunning--;
-                                log.debug("Train {} (high mileage {}) parked Aluva pocket until 17:00", tid,
+                                log.debug("Train {} (high mileage {}) parked in Aluva pocket until the next forecast peak", tid,
                                         String.format("%.0f", trainAccumMileage.getOrDefault(tid, 0.0)));
                             } else if ("THRIPPUNITHURA".equals(parkAt) && tptParked < THRIPPUNITHURA_POCKET_CAPACITY) {
                                 trainParkedAt.put(tid, "THRIPPUNITHURA");
                                 int nextPeakMinute = forecastCache.entrySet().stream()
                                         .filter(entry -> entry.getKey() > startM && entry.getValue() != null)
-                                        .filter(entry -> entry.getValue().getRecommendedFleetSize() >= peakFleetThreshold)
+                                        .filter(entry -> isPeakForecast(entry.getValue()))
                                         .mapToInt(Map.Entry::getKey)
                                         .min()
                                         .orElse(DAY_END);
                                 trainParkedUntil.put(tid, nextPeakMinute);
                                 activeRunning--;
-                                log.debug("Train {} (high mileage {}) parked Thrippunithura pocket until 17:00", tid,
+                                log.debug("Train {} (high mileage {}) parked in Thrippunithura pocket until the next forecast peak", tid,
                                         String.format("%.0f", trainAccumMileage.getOrDefault(tid, 0.0)));
                             }
                         }
@@ -519,12 +521,12 @@ public class ScheduleService {
                 }
 
                 StringBuilder assignmentReason = new StringBuilder();
-                TrainAssetDto bestTrain = trainAssignmentService.findSafeTrain(trip, trips, tripsByTrain, eligiblePool, assignmentReason);
+                TrainAssetDto bestTrain = trainAssignmentService.findSafeTrain(trip, trips, tripsByTrain, eligiblePool, assignmentReason, isPeakHour);
 
                 if (bestTrain == null) {
                     trip.setRouteName(otherRoute);
                     StringBuilder altReason = new StringBuilder();
-                    TrainAssetDto altTrain = trainAssignmentService.findSafeTrain(trip, trips, tripsByTrain, eligiblePool, altReason);
+                    TrainAssetDto altTrain = trainAssignmentService.findSafeTrain(trip, trips, tripsByTrain, eligiblePool, altReason, isPeakHour);
                     if (altTrain != null) {
                         bestTrain = altTrain;
                         assignmentReason = altReason;
@@ -553,7 +555,7 @@ public class ScheduleService {
                         if (safetyValidator.validateHeadways(tempTrip, trips, null) &&
                             safetyValidator.validateTrackOccupancy(tempTrip, trips, null)) {
                             StringBuilder shiftReason = new StringBuilder();
-                            TrainAssetDto shifted = trainAssignmentService.findSafeTrain(tempTrip, trips, tripsByTrain, eligiblePool, shiftReason);
+                            TrainAssetDto shifted = trainAssignmentService.findSafeTrain(tempTrip, trips, tripsByTrain, eligiblePool, shiftReason, isPeakHour);
                             if (shifted != null) {
                                 trip.setStartMinutes(tempStart); trip.setEndMinutes(tempEnd);
                                 trip.setStartTime(tempTrip.getStartTime()); trip.setEndTime(tempTrip.getEndTime());
@@ -728,6 +730,17 @@ public class ScheduleService {
         } finally {
             scheduleLock.unlock();
         }
+    }
+
+    private boolean isPeakForecast(ForecastScheduleResponse forecast) {
+        if (forecast == null) {
+            return false;
+        }
+        if (forecast.getIsPeak() != null) {
+            return forecast.getIsPeak();
+        }
+        return forecast.getPredictedSurgeMultiplier() >= 1.2
+                || forecast.getEstimatedCapacityPct() >= 85;
     }
 
     private void validateGeneratedSchedule(List<ScheduleTrip> newTrips, List<ScheduleTrip> preservedTrips, String serviceDate) {
