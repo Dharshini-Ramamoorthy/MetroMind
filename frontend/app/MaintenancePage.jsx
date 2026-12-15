@@ -220,7 +220,7 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
     // only happens through a SADA decision on the Approver Panel, never a
     // direct edit here.
     const handleCancelTicket = async (id) => {
-        if (!window.confirm("Cancel this ticket and return the train to Standby? This can't be undone."))
+        if (!window.confirm("Cancel this ticket before the train is withdrawn from service? This can't be undone."))
             return;
         const token = localStorage.getItem("auth_token");
         const headers = {
