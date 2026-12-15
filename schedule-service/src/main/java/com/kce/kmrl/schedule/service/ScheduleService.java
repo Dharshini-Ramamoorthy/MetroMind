@@ -362,6 +362,9 @@ public class ScheduleService {
                         .count();
 
                 if (concurrentNow >= slotFleetCeiling) {
+                    log.info("SLOT CAPACITY SKIP {}:{} demandFleet={} concurrentTrips={} dispatchInterval={}min",
+                            startM / 60, String.format("%02d", startM % 60),
+                            forecastFleet, concurrentNow, String.format("%.2f", dispatchIntervalMin));
                     cursor += dispatchIntervalMin;
                     continue;
                 }
@@ -563,8 +566,9 @@ public class ScheduleService {
                 }
 
                 if (bestTrain == null) {
-                    log.debug("No eligible train for slot {}:{} (concurrent={}, ceiling={}) — skipping slot.",
-                            startM / 60, String.format("%02d", startM % 60), concurrentNow, slotFleetCeiling);
+                    log.info("TRAIN ASSIGNMENT SKIP {}:{} (concurrent={}, ceiling={}, eligibleTrains={}, forecastFleet={})",
+                            startM / 60, String.format("%02d", startM % 60),
+                            concurrentNow, slotFleetCeiling, eligiblePool.size(), forecastFleet);
 
                     if (startM >= 21 * 60) break;
 
