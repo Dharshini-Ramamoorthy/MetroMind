@@ -832,6 +832,33 @@ public class MaintenanceServiceImpl implements MaintenanceService {
     }
 
     @Override
+    public MaintenanceResponse cancelTicket(String ticketId, String comments) {
+        Maintenance ticket = maintenanceRepository.findById(ticketId)
+                .orElseThrow(() -> new TicketNotFoundException(ticketId));
+
+        MaintenanceStatus status = ticket.getStatus();
+        if (status != MaintenanceStatus.OPEN && status != MaintenanceStatus.SCHEDULED) {
+            throw new InvalidRequestException(
+                    "Only OPEN or SCHEDULED tickets that have not pulled the train can be cancelled. Current status: " + status);
+        }
+        if (ticket.isTrainPulled()) {
+            throw new InvalidRequestException(
+                    "This train has already been withdrawn from service. Complete the maintenance and submit its Certificate of Fitness instead of cancelling.");
+        }
+
+        ticket.setStatus(MaintenanceStatus.CANCELLED);
+        ticket.setApproverComments(comments != null && !comments.isBlank()
+                ? comments.trim() : "Ticket cancelled by Maintenance Manager.");
+        ticket.setWithdrawalStatus(TrainWithdrawalStatus.NOT_REQUIRED);
+        ticket.setFleetStatusSyncFailed(false);
+        ticket.setPendingFleetStatus(null);
+        Maintenance saved = maintenanceRepository.save(ticket);
+        log.info("Maintenance ticket {} for train {} cancelled by MDS before train withdrawal.",
+                ticketId, ticket.getTrainNumber());
+        return mapToResponse(saved);
+    }
+
+    @Override
     public void deleteTicket(String ticketId) {
         Maintenance ticket = maintenanceRepository.findById(ticketId).orElseThrow(() -> new TicketNotFoundException(ticketId));
         MaintenanceStatus status = ticket.getStatus();
