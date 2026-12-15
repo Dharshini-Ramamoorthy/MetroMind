@@ -475,7 +475,7 @@ public class ScheduleService {
                     eligiblePool = activePool.stream()
                             .filter(tr -> !trainParkedUntil.containsKey(tr.getId()))
                             .filter(tr -> !trainAtDepot.contains(tr.getId()))
-                            .filter(tr -> trainLastEnd.getOrDefault(tr.getId(), -1) >= 0)
+                            // Include unused standby trains; the assignment service validates whether each can safely take this trip.
                             .collect(Collectors.toList());
 
                     if (eligiblePool.isEmpty()) {
