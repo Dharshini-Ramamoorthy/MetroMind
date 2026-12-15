@@ -327,7 +327,7 @@ public class ScheduleService {
 
                 boolean isAiForecastAvailable = (forecast != null && forecast.getRecommendedHeadwaySeconds() > 0);
                 boolean isPeakHour = isAiForecastAvailable
-                        ? (forecast.getPredictedSurgeMultiplier() >= 1.2 || forecast.getRecommendedFleetSize() >= 11)
+                        ? (forecast.getPredictedSurgeMultiplier() >= 1.2 || forecast.getEstimatedCapacityPct() >= 85)
                         : ((startM >= 7 * 60 && startM < 10 * 60 + 30) || (startM >= 17 * 60 && startM < 20 * 60));
                 boolean isEarlyMorning = startM < 7 * 60;
                 boolean isOffPeak = !isPeakHour && (startM >= 10 * 60 + 30 && startM < 17 * 60);
