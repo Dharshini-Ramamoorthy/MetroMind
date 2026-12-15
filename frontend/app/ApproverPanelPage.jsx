@@ -508,7 +508,7 @@ function DecisionModal({ task, mode, onClose, onSubmit }) {
     );
 }
 
-function HistoryTable({ rows, totalCount, showAll, onToggleShowAll, previewLimit, onRetryCallback, busyTaskId }) {
+function HistoryTable({ rows, totalCount, showAll, onToggleShowAll, previewLimit, onRetryCallback, busyTaskId, hideCallback }) {
     return (
         <div style={{ background: "#fff", border: `1px solid ${bd}`, borderRadius: 14, overflow: "hidden" }}>
             <div style={{ padding: "16px 20px", borderBottom: `1px solid ${bd}`, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -526,14 +526,14 @@ function HistoryTable({ rows, totalCount, showAll, onToggleShowAll, previewLimit
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                     <thead>
                         <tr style={{ background: "#F8FAFC" }}>
-                            {["Decision", "Approver", "Comments & Feedback", "Callback", "Timestamp"].map(col => (
+                            {["Decision", "Approver", "Comments & Feedback", ...(hideCallback ? [] : ["Callback"]), "Timestamp"].map(col => (
                                 <th key={col} style={{ fontFamily: SANS, fontSize: 10, fontWeight: 700, color: inkM, textTransform: "uppercase", letterSpacing: "0.07em", padding: "10px 16px", textAlign: "left", borderBottom: `1px solid ${bd}` }}>{col}</th>
                             ))}
                         </tr>
                     </thead>
                     <tbody>
                         {rows.length === 0 ? (
-                            <tr><td colSpan={5} style={{ padding: "20px 16px", fontFamily: SANS, fontSize: 12, color: inkM, textAlign: "center" }}>No decisions logged yet.</td></tr>
+                            <tr><td colSpan={hideCallback ? 4 : 5} style={{ padding: "20px 16px", fontFamily: SANS, fontSize: 12, color: inkM, textAlign: "center" }}>No decisions logged yet.</td></tr>
                         ) : (
                             rows.map((row, i) => (
                                 <tr key={(row.taskId || "") + (row.timestamp || i)} style={{ borderBottom: i < rows.length - 1 ? `1px solid ${bd}` : "none" }}>
@@ -548,7 +548,7 @@ function HistoryTable({ rows, totalCount, showAll, onToggleShowAll, previewLimit
                                     </td>
                                     <td style={{ padding: "12px 16px" }}><span style={{ fontFamily: SANS, fontSize: 12, color: inkB }}>{row.approverUsername}</span></td>
                                     <td style={{ padding: "12px 16px", maxWidth: 360 }}><span style={{ fontFamily: SANS, fontSize: 11, color: inkM }}>{row.comments || "—"}</span></td>
-                                    <td style={{ padding: "12px 16px", minWidth: 180 }}>
+                                    {!hideCallback && <td style={{ padding: "12px 16px", minWidth: 180 }}>
                                         {row.callbackStatus === "FAILED" ? (
                                             <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                                                 <span style={{ fontFamily: SANS, fontSize: 11, fontWeight: 700, color: "#DC2626" }}>FAILED</span>
@@ -562,7 +562,7 @@ function HistoryTable({ rows, totalCount, showAll, onToggleShowAll, previewLimit
                                                 {row.callbackStatus || "NOT_REQUIRED"}
                                             </span>
                                         )}
-                                    </td>
+                                    </td>}
                                     <td style={{ padding: "12px 16px" }}><span style={{ fontFamily: MONO, fontSize: 11, color: inkM }}>{new Date(row.timestamp).toLocaleString()}</span></td>
                                 </tr>
                             ))
@@ -824,6 +824,7 @@ export default function ApproverPanelPage({ isSignedIn, userRole, userName, onNa
                     previewLimit={HISTORY_PREVIEW_LIMIT}
                     onRetryCallback={retryCallback}
                     busyTaskId={busyTaskId}
+                    hideCallback={isAdmin}
                 />
             </main>
 
