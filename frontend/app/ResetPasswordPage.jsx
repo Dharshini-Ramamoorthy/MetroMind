@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { CheckCircle, AlertTriangle } from "lucide-react";
 import SharedFooter from "./SharedFooter";
+import { PASSWORD_POLICY_MESSAGE, getPasswordChecks, isPasswordValid } from "./passwordPolicy";
 const teal = "#009688";
 const inkH = "#0F172A";
 const bd = "rgba(15,23,42,0.08)";
@@ -23,8 +24,8 @@ export default function ResetPasswordPage({ onNavigate, apiBaseUrl = "http://loc
     }, []);
     async function handleResetPassword() {
         setError(null);
-        if (password.length < 6) {
-            setError("Password must be at least 6 characters.");
+        if (!isPasswordValid(password)) {
+            setError(PASSWORD_POLICY_MESSAGE);
             return;
         }
         if (password !== confirmPassword) {
@@ -64,6 +65,10 @@ export default function ResetPasswordPage({ onNavigate, apiBaseUrl = "http://loc
 
           {!success ? (<>
               <input type="password" placeholder="New Password" value={password} onChange={e => setPassword(e.target.value)} style={{ width: "100%", padding: 10, borderRadius: 10, border: `1.5px solid ${bd}`, outline: "none", boxSizing: "border-box" }}/>
+              {password && <div style={{ background: "#F8FAFC", border: `1px solid ${bd}`, borderRadius: 10, padding: 12 }}>
+                <strong style={{ display: "block", fontSize: 11, marginBottom: 6 }}>PASSWORD REQUIREMENTS</strong>
+                {getPasswordChecks(password).map(([label, met]) => <div key={label} style={{ fontSize: 12, marginBottom: 3, color: met ? "#059669" : "#64748B" }}>{met ? "✓" : "○"} {label}</div>)}
+              </div>}
               <input type="password" placeholder="Confirm New Password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} style={{ width: "100%", padding: 10, borderRadius: 10, border: `1.5px solid ${bd}`, outline: "none", boxSizing: "border-box" }}/>
               <button onClick={handleResetPassword} disabled={loading || !token} style={{ width: "100%", padding: 12, borderRadius: 11, border: "none", background: teal, color: "#fff", fontWeight: 700, cursor: loading ? "not-allowed" : "pointer" }}>
                 {loading ? "Updating..." : "Reset Password"}
