@@ -326,11 +326,14 @@ public class ScheduleService {
                         forecastCache.getOrDefault(slotKey + 30, null)));
 
                 boolean isAiForecastAvailable = (forecast != null && forecast.getRecommendedHeadwaySeconds() > 0);
+                int peakFleetThreshold = Math.max(4, maxDemandFleet - 1);
                 boolean isPeakHour = isAiForecastAvailable
-                        ? (forecast.getPredictedSurgeMultiplier() >= 1.2 || forecast.getEstimatedCapacityPct() >= 85)
+                        ? forecast.getRecommendedFleetSize() >= peakFleetThreshold
                         : ((startM >= 7 * 60 && startM < 10 * 60 + 30) || (startM >= 17 * 60 && startM < 20 * 60));
                 boolean isEarlyMorning = startM < 7 * 60;
-                boolean isOffPeak = !isPeakHour && (startM >= 10 * 60 + 30 && startM < 17 * 60);
+                boolean isOffPeak = isAiForecastAvailable
+                        ? !isPeakHour
+                        : (!isPeakHour && (startM >= 10 * 60 + 30 && startM < 17 * 60));
 
                 int baseHeadwaySec = isAiForecastAvailable
                         ? forecast.getRecommendedHeadwaySeconds()
@@ -401,6 +404,7 @@ public class ScheduleService {
 
                     long activeRunning = trainNextRoute.keySet().stream()
                             .filter(tid -> !trainParkedUntil.containsKey(tid))
+                            .filter(tid -> !trainAtDepot.contains(tid))
                             .filter(tid -> trainLastEnd.getOrDefault(tid, -1) >= 0)
                             .count();
 
@@ -408,6 +412,7 @@ public class ScheduleService {
 
                         List<String> parkCandidates = trainNextRoute.keySet().stream()
                                 .filter(tid -> !trainParkedUntil.containsKey(tid))
+                                .filter(tid -> !trainAtDepot.contains(tid))
                                 .filter(tid -> trainLastEnd.getOrDefault(tid, -1) >= 0)
                                 .filter(tid -> trainLastEnd.getOrDefault(tid, -1) <= startM)
                                 .sorted(Comparator.comparingDouble((String tid) ->
@@ -423,13 +428,25 @@ public class ScheduleService {
 
                             if ("ALUVA".equals(parkAt) && aluvaParked < ALUVA_POCKET_CAPACITY) {
                                 trainParkedAt.put(tid, "ALUVA");
-                                trainParkedUntil.put(tid, 17 * 60);
+                                int nextPeakMinute = forecastCache.entrySet().stream()
+                                        .filter(entry -> entry.getKey() > startM && entry.getValue() != null)
+                                        .filter(entry -> entry.getValue().getRecommendedFleetSize() >= peakFleetThreshold)
+                                        .mapToInt(Map.Entry::getKey)
+                                        .min()
+                                        .orElse(DAY_END);
+                                trainParkedUntil.put(tid, nextPeakMinute);
                                 activeRunning--;
                                 log.debug("Train {} (high mileage {}) parked Aluva pocket until 17:00", tid,
                                         String.format("%.0f", trainAccumMileage.getOrDefault(tid, 0.0)));
                             } else if ("THRIPPUNITHURA".equals(parkAt) && tptParked < THRIPPUNITHURA_POCKET_CAPACITY) {
                                 trainParkedAt.put(tid, "THRIPPUNITHURA");
-                                trainParkedUntil.put(tid, 17 * 60);
+                                int nextPeakMinute = forecastCache.entrySet().stream()
+                                        .filter(entry -> entry.getKey() > startM && entry.getValue() != null)
+                                        .filter(entry -> entry.getValue().getRecommendedFleetSize() >= peakFleetThreshold)
+                                        .mapToInt(Map.Entry::getKey)
+                                        .min()
+                                        .orElse(DAY_END);
+                                trainParkedUntil.put(tid, nextPeakMinute);
                                 activeRunning--;
                                 log.debug("Train {} (high mileage {}) parked Thrippunithura pocket until 17:00", tid,
                                         String.format("%.0f", trainAccumMileage.getOrDefault(tid, 0.0)));
