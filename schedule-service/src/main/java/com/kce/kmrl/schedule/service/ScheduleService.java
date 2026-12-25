@@ -1666,7 +1666,7 @@ public class ScheduleService {
     }
 
     private static final Map<TripStatus, Set<TripStatus>> ALLOWED_STATUS_TRANSITIONS = Map.of(
-            TripStatus.PROPOSED, Set.of(TripStatus.PLANNED, TripStatus.REJECTED, TripStatus.CANCELLED),
+            TripStatus.PROPOSED, Set.of(TripStatus.PLANNED, TripStatus.REJECTED, TripStatus.CANCELLED, TripStatus.MISSED),
             TripStatus.PLANNED, Set.of(TripStatus.ACTIVE, TripStatus.DELAYED, TripStatus.CANCELLED, TripStatus.MISSED, TripStatus.AWAITING_REPLACEMENT),
             TripStatus.ACTIVE, Set.of(TripStatus.COMPLETED, TripStatus.DELAYED, TripStatus.CANCELLED),
             TripStatus.DELAYED, Set.of(TripStatus.ACTIVE, TripStatus.COMPLETED, TripStatus.CANCELLED, TripStatus.MISSED),
@@ -1702,6 +1702,11 @@ public class ScheduleService {
             if (!"SADA".equals(role) && !"SYSTEM".equals(role)) {
                 throw new IllegalStateException("Only SADA or SYSTEM callers can transition a trip from PROPOSED to " + newStatus + ". Current caller role: " + role);
             }
+        }
+        if (currentStatus == TripStatus.PROPOSED && newStatus == TripStatus.PLANNED
+                && departureHasPassed(trip.getServiceDate(), trip.getStartMinutes())) {
+            newStatus = TripStatus.MISSED;
+            trip.setChangeReason("Departure time had already passed when SADA approved the trip.");
         }
 
         trip.setStatus(newStatus);
