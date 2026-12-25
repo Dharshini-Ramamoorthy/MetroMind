@@ -161,19 +161,22 @@ public class DynamicScheduleEngine {
             return false;
         }
 
-        if (maintenanceClient.hasOpenTicket(trainId, trip.getAssignedTrainName(), trip.getServiceDate())) {
-            log.warn("Cannot auto-dispatch trip {}: train {} is maintenance-blocked or maintenance-service is unavailable.",
-                    trip.getTripCode(), trainId);
-            return false;
-        }
-
-        // If the service was down for the entire trip window, catch up the
-        // lifecycle without asking the fleet service to validate a past window.
-        if (departureWindowStillOpen && !fleetClient.checkTrainAvailability(
-                trainId, trip.getStartTime(), trip.getEndTime(), trip.getId(), trip.getServiceDate())) {
-            log.warn("Cannot auto-dispatch trip {}: train {} is unavailable for its scheduled window.",
-                    trip.getTripCode(), trainId);
-            return false;
+        // Validate the train against current operational constraints only
+        // when the trip window is still in progress. If the entire window elapsed
+        // while the service was down, catch up the trip history without treating
+        // today's maintenance/availability state as if it existed at departure.
+        if (departureWindowStillOpen) {
+            if (maintenanceClient.hasOpenTicket(trainId, trip.getAssignedTrainName(), trip.getServiceDate())) {
+                log.warn("Cannot auto-dispatch trip {}: train {} is maintenance-blocked or maintenance-service is unavailable.",
+                        trip.getTripCode(), trainId);
+                return false;
+            }
+            if (!fleetClient.checkTrainAvailability(
+                    trainId, trip.getStartTime(), trip.getEndTime(), trip.getId(), trip.getServiceDate())) {
+                log.warn("Cannot auto-dispatch trip {}: train {} is unavailable for its scheduled window.",
+                        trip.getTripCode(), trainId);
+                return false;
+            }
         }
 
         String reason = "Automatically dispatched at scheduled departure time.";
@@ -187,20 +190,22 @@ public class DynamicScheduleEngine {
         trip.setChangedAt(Instant.now());
         trip.setChangeReason(reason);
 
-        if (!fleetClient.updateTrainStatus(trainId, "IN_SERVICE")) {
-            rollbackTripTransition(trip, TripStatus.ACTIVE, TripStatus.PLANNED,
-                    "Automatic dispatch was deferred because fleet-service was unavailable.");
-            log.warn("Automatic dispatch of trip {} deferred: fleet-service could not mark train {} IN_SERVICE.",
-                    trip.getTripCode(), trainId);
-            return false;
+        if (departureWindowStillOpen) {
+            if (!fleetClient.updateTrainStatus(trainId, "IN_SERVICE")) {
+                rollbackTripTransition(trip, TripStatus.ACTIVE, TripStatus.PLANNED,
+                        "Automatic dispatch was deferred because fleet-service was unavailable.");
+                log.warn("Automatic dispatch of trip {} deferred: fleet-service could not mark train {} IN_SERVICE.",
+                        trip.getTripCode(), trainId);
+                return false;
+            }
+            fleetClient.assignTrainDuty(trainId, trip.getTripCode(), trip.getRouteName());
         }
 
-        fleetClient.assignTrainDuty(trainId, trip.getTripCode(), trip.getRouteName());
         if (mongoTemplate == null) {
             tripRepository.save(trip);
         }
-        log.info("Trip {} automatically moved to ACTIVE; train {} marked IN_SERVICE.",
-                trip.getTripCode(), trainId);
+        log.info("Trip {} automatically moved to ACTIVE{}.",
+                trip.getTripCode(), departureWindowStillOpen ? "; train " + trainId + " marked IN_SERVICE" : " during lifecycle catch-up");
         return true;
     }
 
