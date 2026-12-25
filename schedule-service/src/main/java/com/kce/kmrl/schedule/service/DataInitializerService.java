@@ -38,26 +38,18 @@ public class DataInitializerService implements CommandLineRunner {
     private void reconcileAfterRestart(List<ScheduleTrip> todaysTrips) {
         int currentMinutes = TimeUtil.nowMinutes();
         List<ScheduleTrip> missed = todaysTrips.stream()
-                .filter(t -> {
-                    if (t.getStatus() == TripStatus.PLANNED || t.getStatus() == TripStatus.ACTIVE) {
-                        return t.getEndMinutes() <= currentMinutes;
-                    }
-                    if (t.getStatus() == TripStatus.DELAYED) {
-                        Integer effectiveEnd = (t.getActualEndMinutes() != null && t.getActualEndMinutes() > t.getEndMinutes())
-                                ? t.getActualEndMinutes()
-                                : (t.getDelayMinutes() != null && t.getDelayMinutes() > 0 ? t.getEndMinutes() + t.getDelayMinutes() : null);
-                        return effectiveEnd != null && effectiveEnd <= currentMinutes;
-                    }
-                    return false;
-                })
+                .filter(t -> (t.getStatus() == TripStatus.PLANNED
+                        || t.getStatus() == TripStatus.AWAITING_REPLACEMENT)
+                        && t.getStartMinutes() <= currentMinutes)
                 .collect(Collectors.toList());
         if (missed.isEmpty()) {
             return;
         }
         for (ScheduleTrip t : missed) {
-            t.setStatus(TripStatus.COMPLETED);
+            t.setStatus(TripStatus.MISSED);
+            t.setChangeReason("Departure time passed before an operational dispatch was recorded.");
         }
         tripRepository.saveAll(missed);
-        log.info("Restart reconciliation: {} trip(s) whose window elapsed marked COMPLETED.", missed.size());
+        log.info("Restart reconciliation: {} undispatched trip(s) marked MISSED.", missed.size());
     }
 }
