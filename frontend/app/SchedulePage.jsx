@@ -87,7 +87,7 @@ function durationLabel(startM, endM) {
 }
 // Crisp Emerald Green Card Variant Styles matching KMRL signature design system
 function getVariantStyle(status, isReforecast = false) {
-    if (status === "CANCELLED" || status === "REJECTED")
+    if (status === "CANCELLED" || status === "REJECTED" || status === "MISSED")
         return { bg: "#FEF2F2", text: "#DC2626", border: "#FECACA", dot: "#DC2626" };
     if (status === "CHANGES_REQUESTED" || status === "REQUEST_CHANGES" || status === "NEEDS_REVISION")
         return { bg: "#FFFBEB", text: "#B45309", border: "#FDE68A", dot: "#F59E0B" };
@@ -105,7 +105,7 @@ function StatusBadge({ status, source }) {
         : isChanges
         ? "CHANGES REQUESTED"
         : status === "MISSED"
-        ? "PROPOSED"
+        ? "MISSED"
         : (status || "PLANNED").replace(/_/g, " ");
     const vs = getVariantStyle(status, isReforecast);
     return (<span style={{
