@@ -1137,6 +1137,9 @@ public class ScheduleService {
         try {
             List<ScheduleTrip> allTrips = tripRepository.findByServiceDate(serviceDate);
 
+            // Use one approval timestamp for the whole batch. A batch crossing
+            // a minute boundary must not classify otherwise-identical trips differently.
+            LocalDateTime approvalAt = TimeUtil.nowDateTime();
             List<ScheduleTrip> proposed = allTrips.stream()
                     .filter(t -> t.getStatus() == TripStatus.PROPOSED)
                     .collect(Collectors.toList());
@@ -1148,14 +1151,14 @@ public class ScheduleService {
             List<ScheduleTrip> tripsToValidate = allTrips.stream()
                     .filter(t -> t.getStatus() == TripStatus.ACTIVE
                             || ((t.getStatus() == TripStatus.PROPOSED || t.getStatus() == TripStatus.PLANNED)
-                            && !departureHasPassed(serviceDate, t.getStartMinutes())))
+                            && !departureHasPassed(serviceDate, t.getStartMinutes(), approvalAt)))
                     .collect(Collectors.toList());
 
             validateFullSchedule(tripsToValidate);
 
             int approvedCount = 0;
             for (ScheduleTrip trip : proposed) {
-                boolean missed = departureHasPassed(serviceDate, trip.getStartMinutes());
+                boolean missed = departureHasPassed(serviceDate, trip.getStartMinutes(), approvalAt);
                 trip.setStatus(missed ? TripStatus.MISSED : TripStatus.PLANNED);
                 trip.setChangedAt(Instant.now());
                 trip.setChangedBy("APPROVER");
@@ -1175,6 +1178,8 @@ public class ScheduleService {
     public int rejectDaySchedule(String serviceDate) {
         scheduleLock.lock();
         try {
+            // All selected decisions in this request use the same SADA decision time.
+            LocalDateTime approvalAt = TimeUtil.nowDateTime();
             List<ScheduleTrip> proposed = tripRepository.findByServiceDate(serviceDate).stream()
                     .filter(t -> t.getStatus() == TripStatus.PROPOSED)
                     .collect(Collectors.toList());
@@ -1211,7 +1216,7 @@ public class ScheduleService {
             List<ScheduleTrip> modified = new ArrayList<>();
             for (ScheduleTrip t : proposed) {
                 if (appSet.contains(t.getId())) {
-                    boolean missed = departureHasPassed(serviceDate, t.getStartMinutes());
+                    boolean missed = departureHasPassed(serviceDate, t.getStartMinutes(), approvalAt);
                     t.setStatus(missed ? TripStatus.MISSED : TripStatus.PLANNED);
                     t.setChangedAt(Instant.now());
                     t.setChangedBy(hasText(callerRole) ? callerRole.replace("ROLE_", "") : "APPROVER");
@@ -1728,8 +1733,9 @@ public class ScheduleService {
             }
         }
 
+        LocalDateTime decisionAt = TimeUtil.nowDateTime();
         if (currentStatus == TripStatus.PROPOSED && newStatus == TripStatus.PLANNED
-                && departureHasPassed(trip.getServiceDate(), trip.getStartMinutes())) {
+                && departureHasPassed(trip.getServiceDate(), trip.getStartMinutes(), decisionAt)) {
             newStatus = TripStatus.MISSED;
             trip.setChangeReason("Departure time had already passed when SADA approved the trip.");
         }
@@ -1776,11 +1782,12 @@ public class ScheduleService {
         return tripRepository.save(trip);
     }
 
-    private boolean departureHasPassed(String serviceDate, int startMinutes) {
+    private boolean departureHasPassed(String serviceDate, int startMinutes, LocalDateTime decisionAt) {
         LocalDate tripDate = LocalDate.parse(serviceDate);
-        LocalDate today = TimeUtil.todayDate();
-        return tripDate.isBefore(today)
-                || (tripDate.equals(today) && startMinutes <= TimeUtil.nowMinutes());
+        LocalDate decisionDate = decisionAt.toLocalDate();
+        int decisionMinute = decisionAt.getHour() * 60 + decisionAt.getMinute();
+        return tripDate.isBefore(decisionDate)
+                || (tripDate.equals(decisionDate) && startMinutes <= decisionMinute);
     }
 
     private static boolean hasText(String s) {
