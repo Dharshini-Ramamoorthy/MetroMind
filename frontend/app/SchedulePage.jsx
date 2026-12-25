@@ -86,28 +86,33 @@ function durationLabel(startM, endM) {
     return d >= 60 ? `${Math.floor(d / 60)}h ${d % 60}m` : `${d}m`;
 }
 // Crisp Emerald Green Card Variant Styles matching KMRL signature design system
-function getVariantStyle(status, isReforecast = false) {
-    if (status === "CANCELLED" || status === "REJECTED" || status === "MISSED")
+function getVariantStyle(status) {
+    if (status === "REJECTED")
         return { bg: "#FEF2F2", text: "#DC2626", border: "#FECACA", dot: "#DC2626" };
+    if (status === "CANCELLED")
+        return { bg: "#F8FAFC", text: "#475569", border: "#CBD5E1", dot: "#64748B" };
+    if (status === "MISSED")
+        return { bg: "#FFF7ED", text: "#C2410C", border: "#FED7AA", dot: "#EA580C" };
+    if (status === "DISRUPTED")
+        return { bg: "#FFF1F2", text: "#BE123C", border: "#FECDD3", dot: "#E11D48" };
     if (status === "CHANGES_REQUESTED" || status === "REQUEST_CHANGES" || status === "NEEDS_REVISION")
         return { bg: "#FFFBEB", text: "#B45309", border: "#FDE68A", dot: "#F59E0B" };
-    if (status === "DELAYED")
+    if (status === "DELAYED" || status === "AWAITING_REPLACEMENT")
         return { bg: "#FFFBEB", text: "#92400E", border: "#FDE68A", dot: amber };
     if (status === "PROPOSED")
         return { bg: "#EFF6FF", text: "#2563EB", border: "#BFDBFE", dot: "#3B82F6" };
+    if (status === "PLANNED")
+        return { bg: "#F0FDFA", text: "#0F766E", border: "#99F6E4", dot: "#14B8A6" };
+    if (status === "COMPLETED")
+        return { bg: "#F1F5F9", text: "#334155", border: "#CBD5E1", dot: "#475569" };
     return { bg: "#ECFDF5", text: "#047857", border: "#A7F3D0", dot: emerald };
 }
-function StatusBadge({ status, source }) {
-    const isReforecast = status === "REFORECAST";
+function StatusBadge({ status }) {
     const isChanges = status === "CHANGES_REQUESTED" || status === "REQUEST_CHANGES" || status === "NEEDS_REVISION";
-    const displayStatus = (status === "CANCELLED" || status === "REJECTED")
-        ? "REJECTED"
-        : isChanges
+    const displayStatus = isChanges
         ? "CHANGES REQUESTED"
-        : status === "MISSED"
-        ? "MISSED"
-        : (status || "PLANNED").replace(/_/g, " ");
-    const vs = getVariantStyle(status, isReforecast);
+        : (status || "PROPOSED").replace(/_/g, " ");
+    const vs = getVariantStyle(status);
     return (<span style={{
             fontFamily: SANS, fontSize: 8.5, fontWeight: 800, letterSpacing: "0.05em",
             textTransform: "uppercase", color: vs.text,
@@ -120,7 +125,7 @@ function StatusBadge({ status, source }) {
     </span>);
 }
 // ─── Vertical Train Column Gantt Block ────────────────────────────────────────
-function VerticalGanttBlock({ trip, isToday, windowStartMin, windowTotalMin, canAdjust, onAdjust, onNavigate, }) {
+function VerticalGanttBlock({ trip, isToday, windowStartMin, windowTotalMin, canAdjust, onAdjust, onStatusAction, onNavigate, }) {
     const [popover, setPopover] = useState(false);
     const ref = useRef(null);
     const isReforecast = trip.source === "AI_REFORECAST";
@@ -214,6 +219,20 @@ function VerticalGanttBlock({ trip, isToday, windowStartMin, windowTotalMin, can
             }}>
               View Fleet Telemetry →
             </button>
+            {canAdjust && trip.status === "PLANNED" && (<button onClick={() => { setPopover(false); onStatusAction(trip, "ACTIVE"); }} style={{
+                    width: "100%", fontFamily: SANS, fontSize: 11, fontWeight: 700,
+                    color: "#fff", background: emerald, border: "none", borderRadius: 8,
+                    padding: "7px 0", cursor: "pointer",
+                }}>
+                Dispatch Train
+              </button>)}
+            {canAdjust && (trip.status === "ACTIVE" || trip.status === "DELAYED") && (<button onClick={() => { setPopover(false); onStatusAction(trip, "COMPLETED"); }} style={{
+                    width: "100%", fontFamily: SANS, fontSize: 11, fontWeight: 700,
+                    color: "#fff", background: tealDark, border: "none", borderRadius: 8,
+                    padding: "7px 0", cursor: "pointer",
+                }}>
+                Confirm Completion
+              </button>)}
             {canEdit && (<button onClick={() => { setPopover(false); onAdjust(trip); }} style={{
                     width: "100%", fontFamily: SANS, fontSize: 11, fontWeight: 700,
                     color: "#fff", background: indigo, border: "none", borderRadius: 8,
@@ -545,6 +564,21 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
             showToast(e.message || "Cannot modify schedule: Validation failed.", true);
         }
     }
+    async function handleStatusAction(trip, targetStatus) {
+        try {
+            await apiFetch(`/schedule/trips/${trip.id}/status`, {
+                method: "PATCH",
+                body: JSON.stringify({ status: targetStatus })
+            });
+            showToast(targetStatus === "ACTIVE"
+                ? `Trip ${trip.tripCode} dispatched (ACTIVE).`
+                : `Trip ${trip.tripCode} marked ${targetStatus}.`);
+            await load(false);
+        }
+        catch (e) {
+            showToast(e.message || `Failed to update trip ${trip.tripCode} to ${targetStatus}.`, true);
+        }
+    }
     async function handleResubmitProposal() {
         setSubmitting(true);
         try {
@@ -871,7 +905,7 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
                       </div>
 
                       {/* Render vertical blocks for each trip on this train */}
-                      {col.trips.map(trip => (<VerticalGanttBlock key={trip.id} trip={trip} isToday={isToday} windowStartMin={SERVICE_START_MIN} windowTotalMin={FULL_DAY_MINUTES} canAdjust={canAct} onAdjust={setAdjusting} onNavigate={onNavigate}/>))}
+                      {col.trips.map(trip => (<VerticalGanttBlock key={trip.id} trip={trip} isToday={isToday} windowStartMin={SERVICE_START_MIN} windowTotalMin={FULL_DAY_MINUTES} canAdjust={canAct} onAdjust={setAdjusting} onStatusAction={handleStatusAction} onNavigate={onNavigate}/>))}
                     </div>))}
                 </div>
               </div>

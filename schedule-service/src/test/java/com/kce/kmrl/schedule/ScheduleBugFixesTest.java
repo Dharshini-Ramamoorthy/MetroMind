@@ -128,10 +128,10 @@ class ScheduleBugFixesTest {
         assertEquals(TripStatus.ACTIVE, activeTrip.getStatus());
         verify(fleet, never()).updateTrainStatus("TS-01", "IN_MAINTENANCE");
 
-        // Emergency withdrawal: cancels ACTIVE trip and marks TS-01 IN_MAINTENANCE
+        // Emergency withdrawal: marks ACTIVE trip DISRUPTED and TS-01 IN_MAINTENANCE
         WithdrawTrainResponse emergencyRes = engine.withdrawTrain("TS-01", true);
         assertTrue(emergencyRes.isHadActiveTrip());
-        assertEquals(TripStatus.CANCELLED, activeTrip.getStatus());
+        assertEquals(TripStatus.DISRUPTED, activeTrip.getStatus());
         verify(fleet, times(1)).updateTrainStatus("TS-01", "IN_MAINTENANCE");
     }
 

@@ -131,7 +131,6 @@ class ScheduleReliabilityIntegrationTest {
         ReflectionTestUtils.setField(scheduleService, "fallbackPeakSlotFleet", 14);
         ReflectionTestUtils.setField(scheduleService, "fallbackOffpeakSlotFleet", 8);
         ReflectionTestUtils.setField(scheduleService, "maxYardReserve", 3);
-        ReflectionTestUtils.setField(scheduleService, "minYardReserve", 2);
     }
 
     private List<TrainAssetDto> buildFleet(int count) {
@@ -178,7 +177,7 @@ class ScheduleReliabilityIntegrationTest {
         approverServer.expect(requestTo("http://approver-service/api/approver/tasks/submit"))
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(header("X-Gateway-Secret", "test-internal-secret"))
-                .andExpect(header("X-User-Id", "schedule-service"))
+                .andExpect(header("X-User-Id", "OC"))
                 .andRespond(withSuccess("{\"id\":\"task-1\"}", MediaType.APPLICATION_JSON));
 
         List<ScheduleTrip> generated = scheduleService.generateFullDayScheduleForDate(futureDate, "OC");

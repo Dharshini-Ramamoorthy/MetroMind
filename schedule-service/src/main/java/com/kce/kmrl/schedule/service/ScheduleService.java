@@ -99,19 +99,19 @@ public class ScheduleService {
     private String internalServiceSecret;
 
     @Value("${schedule.fallback-peak-fleet:20}")
-    private int fallbackPeakFleet;
+    private int fallbackPeakFleet = 20;
 
     @Value("${schedule.fallback-peak-slot-fleet:14}")
-    private int fallbackPeakSlotFleet;
+    private int fallbackPeakSlotFleet = 14;
 
     @Value("${schedule.fallback-offpeak-slot-fleet:8}")
-    private int fallbackOffpeakSlotFleet;
+    private int fallbackOffpeakSlotFleet = 8;
 
     @Value("${schedule.max-yard-reserve:3}")
-    private int maxYardReserve;
+    private int maxYardReserve = 3;
 
     @Value("${schedule.trip-duration-minutes:45}")
-    private int tripDurationMinutes;
+    private int tripDurationMinutes = 45;
 
     public ScheduleService(ScheduleTripRepository tripRepository,
                            DynamicScheduleEngine scheduleEngine,
@@ -130,7 +130,7 @@ public class ScheduleService {
     }
 
     public List<ScheduleTrip> generateFullDayScheduleForDate(String serviceDate, String triggeredBy) {
-        LocalDateTime requestedAt = LocalDateTime.now(TimeUtil.KOLKATA);
+        LocalDateTime requestedAt = TimeUtil.nowDateTime();
         long totalStart = System.currentTimeMillis();
         if (!hasText(serviceDate)) throw new IllegalArgumentException("serviceDate is required.");
 
@@ -561,7 +561,7 @@ public class ScheduleService {
                     for (int offsetMinutes : minuteOffsets) {
                         int tempStart = startM + offsetMinutes;
                         int tempEnd   = endM   + offsetMinutes;
-                        if (tempStart < DAY_START || tempEnd > 24 * 60 || tempStart == startM) continue;
+                        if (tempStart < DAY_START || tempEnd > 24 * 60 || tempStart == startM || (isToday && tempStart < nowM)) continue;
 
                         ScheduleTrip tempTrip = new ScheduleTrip();
                         tempTrip.setId(tripId); tempTrip.setTripCode(tripCode);
@@ -1198,7 +1198,7 @@ public class ScheduleService {
                     .filter(t -> t.getStatus() == TripStatus.PROPOSED)
                     .collect(Collectors.toList());
             if (proposed.isEmpty()) {
-                return Map.of("approved", 0, "rejected", 0);
+                return Map.of("approved", 0, "missed", 0, "rejected", 0);
             }
 
             Set<String> appSet = approvedTripIds != null ? new HashSet<>(approvedTripIds) : Set.of();
@@ -1704,7 +1704,13 @@ public class ScheduleService {
             throw new IllegalArgumentException("Disallowed status transition: cannot move trip from " + currentStatus + " to " + newStatus);
         }
 
-        String role = (callerRole != null) ? callerRole.trim().toUpperCase(Locale.ENGLISH).replace("ROLE_", "") : "OC";
+        String role = (callerRole != null && !callerRole.isBlank())
+                ? callerRole.trim().toUpperCase(Locale.ENGLISH).replace("ROLE_", "")
+                : "";
+        if (!"OC".equals(role) && !"SADA".equals(role) && !"SYSTEM".equals(role)) {
+            throw new IllegalStateException("Unauthorized role for trip status update: " + (role.isEmpty() ? "NONE" : role));
+        }
+
         if ((newStatus == TripStatus.ACTIVE || newStatus == TripStatus.COMPLETED)
                 && !"OC".equals(role) && !"SYSTEM".equals(role)) {
             throw new IllegalStateException("Only OC or SYSTEM can explicitly dispatch or confirm completion of a trip.");
@@ -1714,10 +1720,54 @@ public class ScheduleService {
                 throw new IllegalStateException("Only SADA or SYSTEM callers can transition a trip from PROPOSED to " + newStatus + ". Current caller role: " + role);
             }
         }
+        if ((currentStatus == TripStatus.PLANNED || currentStatus == TripStatus.ACTIVE
+                || currentStatus == TripStatus.DELAYED || currentStatus == TripStatus.AWAITING_REPLACEMENT)
+                && (newStatus == TripStatus.DELAYED || newStatus == TripStatus.CANCELLED || newStatus == TripStatus.DISRUPTED)) {
+            if (!"OC".equals(role) && !"SYSTEM".equals(role)) {
+                throw new IllegalStateException("Only OC or SYSTEM can update operational trip status to " + newStatus);
+            }
+        }
+
         if (currentStatus == TripStatus.PROPOSED && newStatus == TripStatus.PLANNED
                 && departureHasPassed(trip.getServiceDate(), trip.getStartMinutes())) {
             newStatus = TripStatus.MISSED;
             trip.setChangeReason("Departure time had already passed when SADA approved the trip.");
+        }
+
+        if (newStatus == TripStatus.ACTIVE) {
+            String trainId = trip.getAssignedTrainId();
+            if (!hasText(trainId) || "Train Not Assigned".equalsIgnoreCase(trainId)) {
+                throw new IllegalStateException("Cannot dispatch trip " + trip.getTripCode() + " without an assigned train.");
+            }
+            if (maintenanceClient.hasOpenTicket(trainId, trip.getAssignedTrainName(), trip.getServiceDate())) {
+                throw new IllegalStateException("Cannot dispatch train " + trainId + ": active maintenance ticket or maintenance-service unavailable.");
+            }
+            boolean available = fleetClient.checkTrainAvailability(
+                    trainId, trip.getStartTime(), trip.getEndTime(), trip.getId(), trip.getServiceDate());
+            if (!available) {
+                throw new IllegalStateException("Cannot dispatch train " + trainId + ": train is unavailable for this window.");
+            }
+            boolean fleetUpdated = fleetClient.updateTrainStatus(trainId, "IN_SERVICE");
+            if (!fleetUpdated) {
+                throw new DependentServiceUnavailableException(
+                        "Dispatch aborted: fleet-service failed to mark train " + trainId + " IN_SERVICE.");
+            }
+            fleetClient.assignTrainDuty(trainId, trip.getTripCode(), trip.getRouteName());
+            if (!hasText(trip.getChangeReason())) {
+                trip.setChangeReason("Dispatched by " + role);
+            }
+        } else if (newStatus == TripStatus.COMPLETED) {
+            String trainId = trip.getAssignedTrainId();
+            if (hasText(trainId) && !"Train Not Assigned".equalsIgnoreCase(trainId)) {
+                boolean fleetUpdated = fleetClient.updateTrainStatus(trainId, "STANDBY");
+                if (!fleetUpdated) {
+                    throw new DependentServiceUnavailableException(
+                            "Completion confirmation aborted: fleet-service failed to return train " + trainId + " to STANDBY.");
+                }
+            }
+            if (!hasText(trip.getChangeReason())) {
+                trip.setChangeReason("Completion confirmed by " + role);
+            }
         }
 
         trip.setStatus(newStatus);

@@ -83,11 +83,14 @@ const TYPE_CONFIG = {
 
 const TRIP_STATUS = {
     PROPOSED: { bg: "rgba(99,102,241,0.10)", color: "#4338CA", dot: "#6366F1", label: "PROPOSED" },
-    PLANNED:  { bg: "rgba(16,185,129,0.10)", color: "#065F46", dot: emerald, label: "APPROVED" },
+    PLANNED:  { bg: "rgba(16,185,129,0.10)", color: "#065F46", dot: emerald, label: "PLANNED" },
     ACTIVE:   { bg: "rgba(0,150,136,0.10)",  color: tealDk,    dot: teal,    label: "ACTIVE" },
-    COMPLETED:{ bg: "rgba(16,185,129,0.10)", color: "#065F46", dot: emerald, label: "COMPLETED" },
-    CANCELLED:{ bg: "rgba(239,68,68,0.10)",  color: "#991B1B", dot: rose,    label: "REJECTED" },
-    MISSED:   { bg: "rgba(239,68,68,0.10)",  color: "#991B1B", dot: rose,    label: "REJECTED" },
+    COMPLETED:{ bg: "rgba(100,116,139,0.10)",color: "#334155", dot: "#475569", label: "COMPLETED" },
+    DELAYED:  { bg: "rgba(245,158,11,0.10)", color: "#92400E", dot: amber,   label: "DELAYED" },
+    DISRUPTED:{ bg: "rgba(225,29,72,0.10)",  color: "#BE123C", dot: "#E11D48", label: "DISRUPTED" },
+    REJECTED: { bg: "rgba(239,68,68,0.10)",  color: "#991B1B", dot: rose,    label: "REJECTED" },
+    CANCELLED:{ bg: "rgba(100,116,139,0.10)",color: "#475569", dot: "#64748B", label: "CANCELLED" },
+    MISSED:   { bg: "rgba(234,88,12,0.10)",  color: "#C2410C", dot: "#EA580C", label: "MISSED" },
     REFORECAST:{ bg: "rgba(245,158,11,0.10)", color: "#92400E", dot: amber,  label: "REFORECAST" },
 };
 

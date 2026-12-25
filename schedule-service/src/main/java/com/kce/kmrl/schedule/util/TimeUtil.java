@@ -1,12 +1,16 @@
 package com.kce.kmrl.schedule.util;
 
+import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 
 public final class TimeUtil {
 
     public static final ZoneId KOLKATA = ZoneId.of("Asia/Kolkata");
+
+    private static volatile Clock clock = Clock.system(KOLKATA);
 
     public static final int SERVICE_START_MIN = 6 * 60;
     public static final int SERVICE_END_MIN = 23 * 60;
@@ -19,13 +23,25 @@ public final class TimeUtil {
     private TimeUtil() {
     }
 
+    public static void setClock(Clock customClock) {
+        clock = customClock != null ? customClock : Clock.system(KOLKATA);
+    }
+
+    public static void resetClock() {
+        clock = Clock.system(KOLKATA);
+    }
+
+    public static LocalDateTime nowDateTime() {
+        return LocalDateTime.now(clock);
+    }
+
     public static int nowMinutes() {
-        LocalTime now = LocalTime.now(KOLKATA);
+        LocalTime now = LocalTime.now(clock);
         return now.getHour() * 60 + now.getMinute();
     }
 
     public static LocalDate todayDate() {
-        return LocalDate.now(KOLKATA);
+        return LocalDate.now(clock);
     }
 
     public static String today() {
