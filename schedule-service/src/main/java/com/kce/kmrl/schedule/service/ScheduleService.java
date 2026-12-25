@@ -214,7 +214,10 @@ public class ScheduleService {
                     staleDrafts.add(existingTrip);
                     continue;
                 }
-                if (isToday && (existingTrip.getStatus() == TripStatus.ACTIVE
+                boolean invalidFutureActive = isToday
+                        && existingTrip.getStatus() == TripStatus.ACTIVE
+                        && existingTrip.getStartMinutes() > nowM;
+                if (isToday && !invalidFutureActive && (existingTrip.getStatus() == TripStatus.ACTIVE
                         || existingTrip.getStatus() == TripStatus.DELAYED
                         || existingTrip.getStatus() == TripStatus.COMPLETED
                         || existingTrip.getStatus() == TripStatus.DISRUPTED
@@ -322,7 +325,7 @@ public class ScheduleService {
             }
             int seq = preservedTrips.size() + 1;
             // Generate only future departures for today's service.
-            double cursor = Math.max(DAY_START, isToday ? nowM + 2 : DAY_START);
+            double cursor = Math.max(DAY_START, isToday ? nowM : DAY_START);
 
             int lastDepartureMin = (festival || holiday) ? (23 * 60) : (22 * 60 + 30);
             while (cursor <= lastDepartureMin) {
@@ -1143,13 +1146,20 @@ public class ScheduleService {
 
             validateFullSchedule(tripsToValidate);
 
-            proposed.forEach(t -> {
-                t.setStatus(TripStatus.PLANNED);
-                t.setChangedAt(Instant.now());
-                t.setChangedBy("APPROVER");
-            });
+            int approvedCount = 0;
+            for (ScheduleTrip trip : proposed) {
+                boolean missed = departureHasPassed(serviceDate, trip.getStartMinutes());
+                trip.setStatus(missed ? TripStatus.MISSED : TripStatus.PLANNED);
+                trip.setChangedAt(Instant.now());
+                trip.setChangedBy("APPROVER");
+                if (missed) {
+                    trip.setChangeReason("Departure time had already passed when SADA approved the schedule.");
+                } else {
+                    approvedCount++;
+                }
+            }
             tripRepository.saveAll(proposed);
-            return proposed.size();
+            return approvedCount;
         } finally {
             scheduleLock.unlock();
         }
@@ -1188,17 +1198,21 @@ public class ScheduleService {
             Set<String> rejSet = rejectedTripIds != null ? new HashSet<>(rejectedTripIds) : Set.of();
 
             int approvedCount = 0;
+            int missedCount = 0;
             int rejectedCount = 0;
 
             List<ScheduleTrip> modified = new ArrayList<>();
             for (ScheduleTrip t : proposed) {
                 if (appSet.contains(t.getId())) {
-                    t.setStatus(TripStatus.PLANNED);
+                    boolean missed = departureHasPassed(serviceDate, t.getStartMinutes());
+                    t.setStatus(missed ? TripStatus.MISSED : TripStatus.PLANNED);
                     t.setChangedAt(Instant.now());
                     t.setChangedBy(hasText(callerRole) ? callerRole.replace("ROLE_", "") : "APPROVER");
-                    t.setChangeReason(hasText(reason) ? reason : "Selected trip approved");
+                    t.setChangeReason(missed
+                            ? "Departure time had already passed when SADA approved the trip."
+                            : (hasText(reason) ? reason : "Selected trip approved"));
                     modified.add(t);
-                    approvedCount++;
+                    if (missed) missedCount++; else approvedCount++;
                 } else if (rejSet.contains(t.getId())) {
                     t.setStatus(TripStatus.REJECTED);
                     t.setChangedAt(Instant.now());
@@ -1213,7 +1227,7 @@ public class ScheduleService {
                 tripRepository.saveAll(modified);
             }
             log.info("Granular decision for {}: approved {}, rejected {}.", serviceDate, approvedCount, rejectedCount);
-            return Map.of("approved", approvedCount, "rejected", rejectedCount);
+            return Map.of("approved", approvedCount, "missed", missedCount, "rejected", rejectedCount);
         } finally {
             scheduleLock.unlock();
         }
@@ -1694,6 +1708,13 @@ public class ScheduleService {
         trip.setChangedBy(role);
         trip.setChangedAt(Instant.now());
         return tripRepository.save(trip);
+    }
+
+    private boolean departureHasPassed(String serviceDate, int startMinutes) {
+        LocalDate tripDate = LocalDate.parse(serviceDate);
+        LocalDate today = TimeUtil.todayDate();
+        return tripDate.isBefore(today)
+                || (tripDate.equals(today) && startMinutes <= TimeUtil.nowMinutes());
     }
 
     private static boolean hasText(String s) {
