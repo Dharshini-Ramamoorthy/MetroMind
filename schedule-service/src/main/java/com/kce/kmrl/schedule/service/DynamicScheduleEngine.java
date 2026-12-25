@@ -134,13 +134,120 @@ public class DynamicScheduleEngine {
         for (ScheduleTrip trip : todaysTrips) {
             TripStatus status = trip.getStatus();
 
-            // Approval is not dispatch. A planned trip that reaches its departure
-            // time without an explicit operational dispatch must be marked MISSED.
-            // Never auto-dispatch a train merely because its timetable start arrived.
-            if ((status == TripStatus.PLANNED || status == TripStatus.AWAITING_REPLACEMENT)
-                    && currentMinutes >= trip.getStartMinutes()) {
-                handleMissed(trip);
+            // SADA approval makes a future trip PLANNED. The lifecycle scheduler
+            // dispatches it at departure and completes it at its scheduled end.
+            if (status == TripStatus.PLANNED && currentMinutes >= trip.getStartMinutes()) {
+                if (activateTrip(trip, currentMinutes < trip.getEndMinutes())) {
+                    status = TripStatus.ACTIVE;
+                }
             }
+
+            if (status == TripStatus.ACTIVE && currentMinutes >= trip.getEndMinutes()) {
+                completeTrip(trip);
+            }
+        }
+    }
+
+    private boolean activateTrip(ScheduleTrip trip, boolean departureWindowStillOpen) {
+        String trainId = trip.getAssignedTrainId();
+        if (!hasText(trainId) || "Train Not Assigned".equalsIgnoreCase(trainId)) {
+            log.warn("Cannot auto-dispatch trip {}: no train is assigned.", trip.getTripCode());
+            return false;
+        }
+
+        if (maintenanceClient.hasOpenTicket(trainId, trip.getAssignedTrainName(), trip.getServiceDate())) {
+            log.warn("Cannot auto-dispatch trip {}: train {} is maintenance-blocked or maintenance-service is unavailable.",
+                    trip.getTripCode(), trainId);
+            return false;
+        }
+
+        // If the service was down for the entire trip window, catch up the
+        // lifecycle without asking the fleet service to validate a past window.
+        if (departureWindowStillOpen && !fleetClient.checkTrainAvailability(
+                trainId, trip.getStartTime(), trip.getEndTime(), trip.getId(), trip.getServiceDate())) {
+            log.warn("Cannot auto-dispatch trip {}: train {} is unavailable for its scheduled window.",
+                    trip.getTripCode(), trainId);
+            return false;
+        }
+
+        String reason = "Automatically dispatched at scheduled departure time.";
+        if (!tryClaimTripTransition(trip, TripStatus.PLANNED, TripStatus.ACTIVE,
+                Map.of("changedBy", "SYSTEM", "changeReason", reason))) {
+            return false;
+        }
+
+        trip.setStatus(TripStatus.ACTIVE);
+        trip.setChangedBy("SYSTEM");
+        trip.setChangedAt(Instant.now());
+        trip.setChangeReason(reason);
+
+        if (!fleetClient.updateTrainStatus(trainId, "IN_SERVICE")) {
+            rollbackTripTransition(trip, TripStatus.ACTIVE, TripStatus.PLANNED,
+                    "Automatic dispatch was deferred because fleet-service was unavailable.");
+            log.warn("Automatic dispatch of trip {} deferred: fleet-service could not mark train {} IN_SERVICE.",
+                    trip.getTripCode(), trainId);
+            return false;
+        }
+
+        fleetClient.assignTrainDuty(trainId, trip.getTripCode(), trip.getRouteName());
+        if (mongoTemplate == null) {
+            tripRepository.save(trip);
+        }
+        log.info("Trip {} automatically moved to ACTIVE; train {} marked IN_SERVICE.",
+                trip.getTripCode(), trainId);
+        return true;
+    }
+
+    private boolean completeTrip(ScheduleTrip trip) {
+        String trainId = trip.getAssignedTrainId();
+        String fleetStatus = "STANDBY";
+        if (hasText(trainId) && !"Train Not Assigned".equalsIgnoreCase(trainId)
+                && maintenanceClient.hasOpenTicket(trainId, trip.getAssignedTrainName(), trip.getServiceDate())) {
+            fleetStatus = "IN_MAINTENANCE";
+        }
+
+        String reason = "Automatically completed at scheduled end time.";
+        if (!tryClaimTripTransition(trip, TripStatus.ACTIVE, TripStatus.COMPLETED,
+                Map.of("changedBy", "SYSTEM", "changeReason", reason))) {
+            return false;
+        }
+
+        trip.setStatus(TripStatus.COMPLETED);
+        trip.setChangedBy("SYSTEM");
+        trip.setChangedAt(Instant.now());
+        trip.setChangeReason(reason);
+
+        if (hasText(trainId) && !"Train Not Assigned".equalsIgnoreCase(trainId)
+                && !fleetClient.updateTrainStatus(trainId, fleetStatus)) {
+            rollbackTripTransition(trip, TripStatus.COMPLETED, TripStatus.ACTIVE,
+                    "Automatic completion was deferred because fleet-service was unavailable.");
+            log.warn("Automatic completion of trip {} deferred: fleet-service could not update train {} to {}.",
+                    trip.getTripCode(), trainId, fleetStatus);
+            return false;
+        }
+
+        if (mongoTemplate == null) {
+            tripRepository.save(trip);
+        }
+        log.info("Trip {} automatically moved to COMPLETED; train {} set to {}.",
+                trip.getTripCode(), trainId, fleetStatus);
+        return true;
+    }
+
+    private void rollbackTripTransition(ScheduleTrip trip, TripStatus currentStatus,
+                                        TripStatus previousStatus, String reason) {
+        if (!tryClaimTripTransition(trip, currentStatus, previousStatus,
+                Map.of("changedBy", "SYSTEM", "changeReason", reason))) {
+            log.error("Could not roll back trip {} from {} to {} after a fleet-service failure.",
+                    trip.getTripCode(), currentStatus, previousStatus);
+            return;
+        }
+        trip.setStatus(previousStatus);
+        trip.setChangedBy("SYSTEM");
+        trip.setChangedAt(Instant.now());
+        trip.setChangeReason(reason);
+        if (mongoTemplate == null) {
+            tripRepository.save(trip);
         }
     }
 
@@ -167,20 +274,6 @@ public class DynamicScheduleEngine {
             trip.setChangedAt(Instant.now());
             return true;
         }
-    }
-
-    private void handleMissed(ScheduleTrip trip) {
-        TripStatus expected = trip.getStatus();
-        String missedReason = "Departure time passed without an explicit OC dispatch.";
-        if (!tryClaimTripTransition(trip, expected, TripStatus.MISSED, Map.of("changeReason", missedReason))) {
-            return;
-        }
-        trip.setStatus(TripStatus.MISSED);
-        trip.setChangeReason(missedReason);
-        if (mongoTemplate == null) {
-            tripRepository.save(trip);
-        }
-        log.warn("Trip {} passed without dispatch; marked MISSED.", trip.getTripCode());
     }
 
     public WithdrawTrainResponse withdrawTrain(String trainId, boolean emergency) {
