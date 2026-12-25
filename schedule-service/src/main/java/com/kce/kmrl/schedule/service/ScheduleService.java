@@ -1705,6 +1705,10 @@ public class ScheduleService {
         }
 
         String role = (callerRole != null) ? callerRole.trim().toUpperCase(Locale.ENGLISH).replace("ROLE_", "") : "OC";
+        if ((newStatus == TripStatus.ACTIVE || newStatus == TripStatus.COMPLETED)
+                && !"OC".equals(role) && !"SYSTEM".equals(role)) {
+            throw new IllegalStateException("Only OC or SYSTEM can explicitly dispatch or confirm completion of a trip.");
+        }
         if (currentStatus == TripStatus.PROPOSED && (newStatus == TripStatus.PLANNED || newStatus == TripStatus.REJECTED)) {
             if (!"SADA".equals(role) && !"SYSTEM".equals(role)) {
                 throw new IllegalStateException("Only SADA or SYSTEM callers can transition a trip from PROPOSED to " + newStatus + ". Current caller role: " + role);
