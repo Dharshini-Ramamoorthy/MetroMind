@@ -613,46 +613,6 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
             setSubmitting(false);
         }
     }
-    // Live Anti-Collision Audit: detect overlapping trip windows on the same train set
-    const collisions = useMemo(() => {
-        const conflicts = [];
-        const map = new Map();
-        trips.forEach(t => {
-            if (t.assignedTrainId) {
-                if (!map.has(t.assignedTrainId))
-                    map.set(t.assignedTrainId, []);
-                map.get(t.assignedTrainId).push(t);
-            }
-        });
-        map.forEach((trainTrips, trainId) => {
-            trainTrips.sort((a, b) => (a.startMinutes || 0) - (b.startMinutes || 0));
-            for (let i = 0; i < trainTrips.length - 1; i++) {
-                const t1 = trainTrips[i];
-                const t2 = trainTrips[i + 1];
-                const t1End = t1.endMinutes || ((t1.startMinutes || 300) + 45);
-                const t2Start = t2.startMinutes || 300;
-                if (t2Start < t1End) {
-                    conflicts.push({
-                        trainId,
-                        t1Code: t1.tripCode,
-                        t2Code: t2.tripCode,
-                        msg: `Overlap on ${t1.assignedTrainName || trainId}: ${t1.tripCode} ends at ${t1.endTime} but ${t2.tripCode} starts at ${t2.startTime}`,
-                    });
-                }
-            }
-        });
-        return conflicts;
-    }, [trips]);
-    async function handleAutoFixCollisions() {
-        try {
-            await apiFetch(`/schedule/auto-resolve-collisions/${selectedDate}`, { method: "POST" });
-            showToast("Anti-Collision Engine resolved all overlapping trip windows!");
-            await load(false);
-        }
-        catch (e) {
-            showToast(`Auto-resolve failed: ${e.message}`, true);
-        }
-    }
     // Strictly group trips by their real backend-assigned train ID (never override in round-robin)
     const assignedTrainCols = (() => {
         const kmrlRivers = {
@@ -749,38 +709,6 @@ export default function SchedulePage({ isSignedIn, onNavigate, onLogOut, userNam
 
       {/* ── Main Container (Standardized 1380px Width) ────────────────────── */}
       <main style={{ flex: 1, maxWidth: 1380, width: "100%", margin: "0 auto", padding: "24px 32px 40px" }}>
-
-        {/* Anti-Collision Safety Warning Banner */}
-        {collisions.length > 0 && (<div style={{
-                background: "linear-gradient(135deg, #FEF2F2 0%, #FEE2E2 100%)",
-                border: "1px solid #FCA5A5", borderRadius: 14, padding: "14px 20px",
-                marginBottom: 20, display: "flex", alignItems: "center", justifyContent: "space-between",
-                boxShadow: "0 4px 16px rgba(239,68,68,0.12)"
-            }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <div style={{ width: 36, height: 36, borderRadius: 10, background: "#DC2626", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <ShieldCheck size={20} color="#fff"/>
-              </div>
-              <div>
-                <div style={{ fontFamily: DISPLAY, fontSize: 14, fontWeight: 800, color: "#991B1B" }}>
-                  Operational Overlap Warning: {collisions.length} Schedule Conflict{collisions.length > 1 ? "s" : ""} Flagged
-                </div>
-                <div style={{ fontFamily: SANS, fontSize: 12, color: "#B91C1C", marginTop: 2 }}>
-                  {collisions[0].msg}
-                </div>
-              </div>
-            </div>
-            <button onClick={handleAutoFixCollisions} style={{
-                fontFamily: DISPLAY, fontSize: 12, fontWeight: 800, color: "#fff",
-                background: "#DC2626", border: "none", borderRadius: 10, padding: "8px 16px",
-                cursor: "pointer", display: "flex", alignItems: "center", gap: 6,
-                boxShadow: "0 2px 8px rgba(220,38,38,0.3)"
-            }}>
-              <ShieldCheck size={14}/> Auto-Resolve Safety Conflicts
-            </button>
-          </div>)}
-
-
 
         {/* Schedule Status Banner — reading a date NEVER generates a schedule. */}
         {!loading && trips.length > 0 && (() => {
