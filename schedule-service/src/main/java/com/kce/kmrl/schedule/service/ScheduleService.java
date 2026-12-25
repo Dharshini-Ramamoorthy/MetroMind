@@ -1139,9 +1139,9 @@ public class ScheduleService {
             }
 
             List<ScheduleTrip> tripsToValidate = allTrips.stream()
-                    .filter(t -> t.getStatus() == TripStatus.PROPOSED
-                            || t.getStatus() == TripStatus.PLANNED
-                            || t.getStatus() == TripStatus.ACTIVE)
+                    .filter(t -> t.getStatus() == TripStatus.ACTIVE
+                            || ((t.getStatus() == TripStatus.PROPOSED || t.getStatus() == TripStatus.PLANNED)
+                            && !departureHasPassed(serviceDate, t.getStartMinutes())))
                     .collect(Collectors.toList());
 
             validateFullSchedule(tripsToValidate);
