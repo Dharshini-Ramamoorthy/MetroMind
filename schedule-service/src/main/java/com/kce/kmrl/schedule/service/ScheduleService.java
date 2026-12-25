@@ -129,6 +129,7 @@ public class ScheduleService {
     }
 
     public List<ScheduleTrip> generateFullDayScheduleForDate(String serviceDate, String triggeredBy) {
+        LocalDateTime requestedAt = LocalDateTime.now(TimeUtil.KOLKATA);
         long totalStart = System.currentTimeMillis();
         if (!hasText(serviceDate)) throw new IllegalArgumentException("serviceDate is required.");
 
@@ -177,7 +178,7 @@ public class ScheduleService {
             }, renewIntervalSeconds, renewIntervalSeconds, java.util.concurrent.TimeUnit.SECONDS);
 
             trainAssignmentService.clearCache();
-            return generateFullDayScheduleLocked(serviceDate, date, triggeredBy, totalStart, lockLost);
+            return generateFullDayScheduleLocked(serviceDate, date, triggeredBy, totalStart, lockLost, requestedAt);
         } finally {
             if (renewalExecutor != null) {
                 renewalExecutor.shutdownNow();
@@ -198,9 +199,14 @@ public class ScheduleService {
 
     private List<ScheduleTrip> generateFullDayScheduleLocked(String serviceDate, LocalDate date,
                                                              String triggeredBy, long totalStart,
-                                                             java.util.concurrent.atomic.AtomicBoolean lockLost) {
+                                                             java.util.concurrent.atomic.AtomicBoolean lockLost,
+                                                             LocalDateTime requestedAt) {
         boolean isToday = date.equals(TimeUtil.todayDate());
-        int nowM = isToday ? TimeUtil.nowMinutes() : TimeUtil.SERVICE_START_MIN;
+        int requestedMinute = requestedAt.getHour() * 60 + requestedAt.getMinute();
+        if (requestedAt.getSecond() > 0 || requestedAt.getNano() > 0) {
+            requestedMinute++;
+        }
+        int nowM = isToday ? requestedMinute : TimeUtil.SERVICE_START_MIN;
 
         List<ScheduleTrip> existing = tripRepository.findByServiceDate(serviceDate);
         List<ScheduleTrip> preservedTrips = new ArrayList<>();
