@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Mail, Lock, User, Eye, EyeOff, UserPlus, CheckCircle2 } from "lucide-react";
 import SharedFooter from "./SharedFooter";
+import { PASSWORD_POLICY_MESSAGE, getPasswordChecks, isPasswordValid } from "./passwordPolicy";
 
 const teal = "#009688";
 const tealDk = "#00786B";
@@ -21,7 +22,7 @@ const ROLE_OPTIONS = [
   { value: "SADA", label: "Schedule Approving Authority (Approver)" },
 ];
 
-export default function RegisterPage({ onNavigate, apiBaseUrl = "http://localhost:8080/api/v1/auth" }) {
+export default function RegisterPage({ onNavigate, apiBaseUrl = "http://localhost:8090/api/v1/auth" }) {
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -40,8 +41,8 @@ export default function RegisterPage({ onNavigate, apiBaseUrl = "http://localhos
       setError("Please fill in all fields.");
       return;
     }
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters.");
+    if (!isPasswordValid(password)) {
+      setError(PASSWORD_POLICY_MESSAGE);
       return;
     }
     if (password !== confirmPassword) {
@@ -168,12 +169,23 @@ export default function RegisterPage({ onNavigate, apiBaseUrl = "http://localhos
                   Password
                 </label>
                 <div style={{ position: "relative" }}>
-                  <input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} placeholder="At least 6 characters" disabled={loading} style={{ width: "100%", padding: "10px 38px 10px 36px", borderRadius: 10, border: `1.5px solid ${bd}`, outline: "none", boxSizing: "border-box", fontFamily: SANS, fontSize: 14 }}/>
+                  <input type={showPassword ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)} placeholder="Enter a strong password" disabled={loading} style={{ width: "100%", padding: "10px 38px 10px 36px", borderRadius: 10, border: `1.5px solid ${bd}`, outline: "none", boxSizing: "border-box", fontFamily: SANS, fontSize: 14 }}/>
                   <Lock size={16} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: inkM }}/>
                   <button type="button" onClick={() => setShowPassword(!showPassword)} style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: inkM, padding: 0 }}>
                     {showPassword ? <EyeOff size={15}/> : <Eye size={15}/>}
                   </button>
                 </div>
+                {password && (
+                  <div style={{ marginTop: 8, padding: "10px 12px", background: "#F8FAFC", borderRadius: 9, border: `1px solid ${bd}` }}>
+                    <p style={{ fontFamily: SANS, fontSize: 11, fontWeight: 700, color: inkM, margin: "0 0 6px" }}>PASSWORD REQUIREMENTS</p>
+                    {getPasswordChecks(password).map(([label, met]) => (
+                      <div key={label} style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 3 }}>
+                        <CheckCircle2 size={13} color={met ? "#10B981" : inkM}/>
+                        <span style={{ fontFamily: SANS, fontSize: 11.5, color: met ? "#059669" : inkM }}>{label}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div>

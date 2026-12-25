@@ -53,7 +53,7 @@ MetroMind KMRL is an enterprise-grade metro rail operations management dashboard
 3. Configure Environment Variables:
    Create a `.env` file in the project root:
    ```env
-   VITE_API_BASE_URL=http://localhost:8080
+   VITE_API_BASE_URL=http://localhost:8090
    ```
 
 4. Run local development server:

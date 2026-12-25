@@ -7,6 +7,7 @@ import com.kce.kmrl.approver.dto.ApproverStatsResponse;
 import com.kce.kmrl.approver.entity.ApprovalTask;
 
 import java.util.List;
+import org.springframework.data.domain.Page;
 
 public interface ApproverService {
     default ApprovalTaskDTO createApprovalTask(ApprovalTask task) {
@@ -18,4 +19,5 @@ public interface ApproverService {
     ApprovalTaskDTO retryCallback(String taskId, String approverRole);
     ApproverStatsResponse getApproverStats(String approverRole);
     List<ApprovalHistoryDTO> getApprovalHistory(String approverRole, String approverUser);
+    Page<ApprovalHistoryDTO> getApprovalHistory(String approverRole, String approverUser, int page, int size);
 }

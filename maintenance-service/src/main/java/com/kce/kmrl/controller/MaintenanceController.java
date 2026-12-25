@@ -37,7 +37,7 @@ public class MaintenanceController {
         return ResponseEntity.ok(maintenanceService.getTicketById(id));
     }
 
-    @PreAuthorize("hasRole('MDS')")
+    @PreAuthorize("hasAnyRole('MDS','SYSTEM')")
     @PostMapping("/tickets")
     public ResponseEntity<MaintenanceResponse> createTicket(@Valid @RequestBody CreateTicketRequest request) {
         return new ResponseEntity<>(maintenanceService.createTicket(request), HttpStatus.CREATED);
@@ -92,6 +92,15 @@ public class MaintenanceController {
                 .contentType(mediaType)
                 .header("Content-Disposition", "inline; filename=\"" + filename + "\"")
                 .body(resource);
+    }
+
+    @PreAuthorize("hasRole('MDS')")
+    @PatchMapping("/tickets/{id}/cancel")
+    public ResponseEntity<MaintenanceResponse> cancelTicket(
+            @PathVariable String id,
+            @RequestBody(required = false) ApproverDecisionPayload body) {
+        String comments = body != null ? body.getComments() : null;
+        return ResponseEntity.ok(maintenanceService.cancelTicket(id, comments));
     }
 
     @PreAuthorize("hasRole('MDS')")

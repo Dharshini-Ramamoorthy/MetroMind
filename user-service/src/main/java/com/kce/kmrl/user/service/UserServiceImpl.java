@@ -13,6 +13,7 @@ import com.kce.kmrl.user.entity.User;
 import com.kce.kmrl.user.repository.PendingRegistrationRepository;
 import com.kce.kmrl.user.repository.UserRepository;
 import com.kce.kmrl.user.util.UserConstants;
+import com.kce.kmrl.user.util.PasswordPolicy;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,7 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 @Service
 public class UserServiceImpl implements UserService {
@@ -50,7 +50,7 @@ public class UserServiceImpl implements UserService {
     private PendingRegistrationRepository pendingRegistrationRepository;
 
     @Autowired
-    private EmailService emailService;
+    private EmailOutboxService emailOutboxService;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -97,6 +97,7 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional
     public void submitRegistration(SignupRequest signUpRequest) {
+        PasswordPolicy.validate(signUpRequest.getPassword());
         String username = signUpRequest.getUsername().trim();
         String email = signUpRequest.getEmail().trim();
 
@@ -112,12 +113,9 @@ public class UserServiceImpl implements UserService {
             throw new RuntimeException(UserConstants.ERR_EMAIL_TAKEN);
         }
 
-        Optional<PendingRegistration> usernameRegistration = pendingRegistrationRepository.findByUsername(username);
-        Optional<PendingRegistration> emailRegistration = pendingRegistrationRepository.findByEmail(email);
-
-        if (usernameRegistration.isPresent()
-                && !usernameRegistration.get().getEmail().equalsIgnoreCase(email)) {
-            throw new RuntimeException(UserConstants.ERR_USERNAME_TAKEN);
+        Optional<PendingRegistration> existingOpt = pendingRegistrationRepository.findByUsername(username);
+        if (existingOpt.isEmpty()) {
+            existingOpt = pendingRegistrationRepository.findByEmail(email);
         }
         if (emailRegistration.isPresent()
                 && !emailRegistration.get().getUsername().equalsIgnoreCase(username)) {
@@ -131,45 +129,37 @@ public class UserServiceImpl implements UserService {
         if (existingOpt.isPresent()) {
             PendingRegistration existing = existingOpt.get();
 
+            if (!existing.getUsername().equalsIgnoreCase(username)) {
+                throw new RuntimeException(UserConstants.ERR_USERNAME_TAKEN);
+            }
+            if (!existing.getEmail().equalsIgnoreCase(email)) {
+                throw new RuntimeException(UserConstants.ERR_EMAIL_TAKEN);
+            }
+
             if (existing.getStatus() == RegistrationStatus.PENDING) {
-                if (existing.getApprovalTaskId() == null || "SUBMISSION_FAILED".equals(existing.getApprovalTaskId())) {
+                if (existing.getApprovalTaskId() == null ||
+                        "SUBMISSION_FAILED".equals(existing.getApprovalTaskId())) {
                     log.info("Pending registration for {} previously failed submission. Resubmitting approval task...", username);
                     existing.setPassword(passwordEncoder.encode(signUpRequest.getPassword()));
                     existing.setRequestedRole(requestedRole);
                     existing = pendingRegistrationRepository.save(existing);
                     submitApprovalTask(existing);
-                    try {
-                        emailService.sendRegistrationSubmittedEmail(existing.getEmail(), existing.getUsername());
-                    } catch (Exception e) {
-                        log.warn("Registration-submitted email failed for {}: {}", existing.getEmail(), e.getMessage());
-                    }
+                    emailOutboxService.enqueueRegistrationSubmitted(existing.getEmail(), existing.getUsername());
                     return;
                 }
-                if (existing.getUsername().equalsIgnoreCase(username)) {
-                    throw new RuntimeException(UserConstants.ERR_USERNAME_PENDING);
-                }
-                throw new RuntimeException(UserConstants.ERR_EMAIL_PENDING);
+                throw new RuntimeException(UserConstants.ERR_USERNAME_PENDING);
             }
 
             if (existing.getStatus() == RegistrationStatus.REJECTED) {
-                log.info("Reusing rejected registration record for {} and creating a new approval request.", username);
                 existing.setPassword(passwordEncoder.encode(signUpRequest.getPassword()));
                 existing.setRequestedRole(requestedRole);
                 existing.setStatus(RegistrationStatus.PENDING);
                 existing.setApprovalTaskId(null);
                 existing.setCreatedAt(LocalDateTime.now());
                 existing = pendingRegistrationRepository.save(existing);
-                submitApprovalTask(existing);
 
-                final String resubmittedEmail = existing.getEmail();
-                final String resubmittedUsername = existing.getUsername();
-                CompletableFuture.runAsync(() -> {
-                    try {
-                        emailService.sendRegistrationSubmittedEmail(resubmittedEmail, resubmittedUsername);
-                    } catch (Exception e) {
-                        log.warn("Registration-submitted email failed for {}: {}", resubmittedEmail, e.getMessage());
-                    }
-                });
+                submitApprovalTask(existing);
+                emailOutboxService.enqueueRegistrationSubmitted(existing.getEmail(), existing.getUsername());
                 return;
             }
 
@@ -185,16 +175,7 @@ public class UserServiceImpl implements UserService {
         }
 
         submitApprovalTask(pending);
-
-        final String submittedEmail = pending.getEmail();
-        final String submittedUsername = pending.getUsername();
-        CompletableFuture.runAsync(() -> {
-            try {
-                emailService.sendRegistrationSubmittedEmail(submittedEmail, submittedUsername);
-            } catch (Exception e) {
-                log.warn("Registration-submitted email failed for {}: {}", submittedEmail, e.getMessage());
-            }
-        });
+        emailOutboxService.enqueueRegistrationSubmitted(pending.getEmail(), pending.getUsername());
     }
 
     private void submitApprovalTask(PendingRegistration pending) {
@@ -286,17 +267,8 @@ public class UserServiceImpl implements UserService {
         pending.setStatus(RegistrationStatus.APPROVED);
         pendingRegistrationRepository.save(pending);
 
-        final String approvedEmail = pending.getEmail();
-        final String approvedUsername = pending.getUsername();
-        final String signinUrl = defaultFrontendUrl + "/signin";
-        CompletableFuture.runAsync(() -> {
-            try {
-                emailService.sendRegistrationApprovedEmail(approvedEmail, approvedUsername, signinUrl);
-            } catch (Exception e) {
-                log.error("Registration-approved email failed for {}: {}: {}",
-                        approvedEmail, e.getClass().getName(), e.getMessage(), e);
-            }
-        });
+        String signinUrl = defaultFrontendUrl + "/signin";
+        emailOutboxService.enqueueRegistrationApproved(pending.getEmail(), pending.getUsername(), signinUrl);
     }
 
     @Override
@@ -311,17 +283,7 @@ public class UserServiceImpl implements UserService {
         pending.setStatus(RegistrationStatus.REJECTED);
         pendingRegistrationRepository.save(pending);
 
-        final String rejectedEmail = pending.getEmail();
-        final String rejectedUsername = pending.getUsername();
-        final String rejectReason = reason;
-        CompletableFuture.runAsync(() -> {
-            try {
-                emailService.sendRegistrationRejectedEmail(rejectedEmail, rejectedUsername, rejectReason);
-            } catch (Exception e) {
-                log.error("Registration-rejected email failed for {}: {}: {}",
-                        rejectedEmail, e.getClass().getName(), e.getMessage(), e);
-            }
-        });
+        emailOutboxService.enqueueRegistrationRejected(pending.getEmail(), pending.getUsername(), reason);
     }
 
     private ERole resolveRole(String requestedRole) {
@@ -348,22 +310,15 @@ public class UserServiceImpl implements UserService {
             user.setResetPasswordExpires(LocalDateTime.now().plusMinutes(15));
             userRepository.save(user);
 
-            final String resetUrl = frontendUrl + "/reset-password?token=" + token;
-            final String targetEmail = user.getEmail();
-            CompletableFuture.runAsync(() -> {
-                try {
-                    emailService.sendResetPasswordEmail(targetEmail, resetUrl);
-                } catch (Exception e) {
-                    log.error("Reset-password email failed for {}: {}: {}",
-                            targetEmail, e.getClass().getName(), e.getMessage(), e);
-                }
-            });
+            String resetUrl = frontendUrl + "/reset-password?token=" + token;
+            emailOutboxService.enqueueResetPassword(user.getEmail(), resetUrl);
         }
     }
 
     @Override
     @Transactional
     public void processResetPassword(ResetPasswordRequest request) throws Exception {
+        PasswordPolicy.validate(request.getNewPassword());
         Optional<User> userOptional = userRepository.findByResetPasswordToken(request.getToken());
 
         if (userOptional.isEmpty()) {
@@ -418,6 +373,7 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional
     public void changePassword(Long userId, ChangePasswordRequest request) {
+        PasswordPolicy.validate(request.getNewPassword());
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new RuntimeException(UserConstants.ERR_USER_NOT_FOUND));
 

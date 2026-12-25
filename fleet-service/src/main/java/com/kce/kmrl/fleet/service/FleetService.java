@@ -22,7 +22,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -171,6 +175,14 @@ public class FleetService {
      * in Asia/Kolkata.
      */
     public boolean isTrainAvailable(String trainId, String start, String end) {
+        return isTrainAvailable(trainId, start, end, null, null);
+    }
+
+    public boolean isTrainAvailable(String trainId, String start, String end, String excludeTripId) {
+        return isTrainAvailable(trainId, start, end, excludeTripId, null);
+    }
+
+    public boolean isTrainAvailable(String trainId, String start, String end, String excludeTripId, String serviceDate) {
         ParsedTimePoint startPoint = parseTimePoint(start, "start");
         ParsedTimePoint endPoint = parseTimePoint(end, "end");
 
@@ -192,13 +204,19 @@ public class FleetService {
                 throw new InvalidRequestException("Availability window cannot span more than 7 days.");
             }
         } else {
-            if (endPoint.minutesOfDay <= startPoint.minutesOfDay) {
+            if (serviceDate != null && !serviceDate.isBlank()) {
+                LocalDate date = LocalDate.parse(serviceDate);
+                reqStartDateTime = date.atStartOfDay().plusMinutes(startPoint.minutesOfDay);
+                reqEndDateTime = date.atStartOfDay().plusMinutes(endPoint.minutesOfDay);
+            } else {
+                if (endPoint.minutesOfDay <= startPoint.minutesOfDay) {
                 throw new InvalidRequestException(
                         "Availability end time must be after start time (use ISO date-times for cross-midnight windows).");
             }
-            LocalDate today = LocalDate.now(KOLKATA);
-            reqStartDateTime = today.atStartOfDay().plusMinutes(startPoint.minutesOfDay);
-            reqEndDateTime = today.atStartOfDay().plusMinutes(endPoint.minutesOfDay);
+                LocalDate today = LocalDate.now(KOLKATA);
+                reqStartDateTime = today.atStartOfDay().plusMinutes(startPoint.minutesOfDay);
+                reqEndDateTime = today.atStartOfDay().plusMinutes(endPoint.minutesOfDay);
+            }
         }
 
         TrainAsset train = resolveTrainByIdOrNumber(trainId);
@@ -223,7 +241,7 @@ public class FleetService {
                         trainId, d);
                 return false;
             }
-            if (hasOverlappingTrip(tripsResult.getTrips(), train, d, reqStartDateTime, reqEndDateTime)) {
+            if (hasOverlappingTrip(tripsResult.getTrips(), train, d, reqStartDateTime, reqEndDateTime, excludeTripId)) {
                 return false;
             }
         }
@@ -231,9 +249,11 @@ public class FleetService {
     }
 
     private boolean hasOverlappingTrip(List<ScheduleTripDto> trips, TrainAsset train, LocalDate tripDate,
-                                       LocalDateTime reqStart, LocalDateTime reqEnd) {
+                                       LocalDateTime reqStart, LocalDateTime reqEnd, String excludeTripId) {
         for (ScheduleTripDto trip : trips) {
-            if (trip == null || !isTripAssignedToTrain(trip, train)) {
+            if (trip == null
+                    || (excludeTripId != null && excludeTripId.equals(trip.getId()))
+                    || !isTripAssignedToTrain(trip, train)) {
                 continue;
             }
             String status = trip.getStatus() != null ? trip.getStatus().trim().toUpperCase(Locale.ROOT) : "";
@@ -323,6 +343,24 @@ public class FleetService {
         return entries;
     }
 
+    public Page<AuditLedgerEntry> getAuditLedger(int page, int size) {
+        if (page < 0) {
+            throw new InvalidRequestException("Page must be zero or greater.");
+        }
+        if (size < 1 || size > 200) {
+            throw new InvalidRequestException("Page size must be between 1 and 200.");
+        }
+        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "timestamp"));
+        Page<AuditLedgerEntry> entries = ledgerRepository.findAllByOrderByTimestampDesc(pageable);
+        entries.getContent().forEach(entry -> {
+            if (entry.getPreviousHash() != null && !verifyAuditEntryHash(entry)) {
+                log.warn("Audit ledger integrity mismatch detected for entry {} (train={}).",
+                        entry.getId(), entry.getTrainNumber());
+            }
+        });
+        return entries;
+    }
+
     public boolean verifyAuditEntryHash(AuditLedgerEntry entry) {
         if (entry == null || entry.getHash() == null || entry.getPreviousHash() == null) {
             return false;
@@ -386,16 +424,28 @@ public class FleetService {
         }
         if (oldStatus == TrainStatus.IN_MAINTENANCE && newStatus == TrainStatus.STANDBY) {
             MaintenanceCheckResult maintResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
-            if (maintResult.isAvailable() && matchesAnyIdentifier(train, maintResult.getActiveTrainIds())) {
+            if (maintResult == null || !maintResult.isAvailable()) {
+                throw new DependentServiceUnavailableException(
+                        "Maintenance service is unavailable; the train cannot be released from maintenance safely.");
+            }
+            if (matchesAnyIdentifier(train, maintResult.getActiveTrainIds())) {
                 throw new InvalidRequestException(
                         "Cannot release train " + train.getId() + " to STANDBY while an active maintenance ticket exists.");
             }
         }
         if (oldStatus == TrainStatus.IN_SERVICE && newStatus == TrainStatus.STANDBY) {
             ScheduleServiceClient.ScheduleCheckResult schedResult = scheduleServiceClient.findInProgressTrainIdsResult();
-            if (schedResult != null && schedResult.isAvailable() && schedResult.getTrainIds() != null) {
+            if (schedResult == null || !schedResult.isAvailable()) {
+                throw new DependentServiceUnavailableException(
+                        "Schedule service is unavailable; the train cannot be released to STANDBY safely.");
+            }
+            if (schedResult.getTrainIds() != null) {
                 String idNorm = normalizeId(train.getId());
-                if (schedResult.getTrainIds().contains(idNorm)) {
+                String numberNorm = normalizeId(train.getTrainNumber());
+                boolean hasActiveTrip = schedResult.getTrainIds().stream()
+                        .map(this::normalizeId)
+                        .anyMatch(id -> id.equals(idNorm) || id.equals(numberNorm));
+                if (hasActiveTrip) {
                     throw new InvalidRequestException(
                             "Cannot move train " + train.getId() + " to STANDBY while Schedule Service reports an active or delayed trip.");
                 }
@@ -411,6 +461,24 @@ public class FleetService {
             throw new InvalidRequestException("routeName is required.");
         }
         TrainAsset train = getTrainById(trainId);
+        if (train.getStatus() != TrainStatus.STANDBY) {
+            throw new InvalidRequestException(
+                    "Only a STANDBY train can be assigned to a new duty. Current status: " + train.getStatus());
+        }
+        MaintenanceCheckResult maintenanceResult = maintenanceServiceClient.fetchActiveMaintenanceTrains();
+        if (maintenanceResult == null || !maintenanceResult.isAvailable()) {
+            throw new DependentServiceUnavailableException(
+                    "Maintenance service is unavailable; train duty cannot be assigned safely.");
+        }
+        if (matchesAnyIdentifier(train, maintenanceResult.getActiveTrainIds())) {
+            throw new InvalidRequestException(
+                    "Train " + train.getId() + " has an active maintenance ticket and cannot be assigned.");
+        }
+        if (train.getAssignedTripCode() != null && !train.getAssignedTripCode().isBlank()
+                && !train.getAssignedTripCode().equalsIgnoreCase(tripCode.trim())) {
+            throw new InvalidRequestException(
+                    "Train " + train.getId() + " is already assigned to trip " + train.getAssignedTripCode() + ".");
+        }
         train.setAssignedTripCode(tripCode.trim());
         train.setAssignedRoute(routeName.trim());
         return trainRepository.save(train);
@@ -544,10 +612,17 @@ public class FleetService {
         return value == null ? "" : value.trim().toUpperCase(Locale.ROOT);
     }
 
-    @SuppressWarnings("unchecked")
     public Map<String, Object> requestOverride(String trainId, FleetOverrideRequest request) {
+        return requestOverride(trainId, request, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> requestOverride(String trainId, FleetOverrideRequest request, String idempotencyKey) {
         if (request == null || request.getTargetStatus() == null) {
             throw new InvalidRequestException("Target status is required for a fleet override request.");
+        }
+        if (request.getReason() == null || request.getReason().isBlank()) {
+            throw new InvalidRequestException("A reason is required for a fleet override request.");
         }
         TrainAsset train = resolveTrainByIdOrNumber(trainId);
         TrainStatus originalStatus = train.getStatus();
@@ -566,7 +641,12 @@ public class FleetService {
         headers.set("X-User-Id", "fleet-service");
         headers.set("X-User-Role", "SYSTEM");
         headers.set("Content-Type", "application/json");
-        headers.set("Idempotency-Key", "FLEET_OVERRIDE:" + train.getId() + ":" + UUID.randomUUID());
+        String resolvedIdempotencyKey = idempotencyKey != null && !idempotencyKey.isBlank()
+                ? idempotencyKey.trim()
+                : "FLEET_OVERRIDE:" + UUID.nameUUIDFromBytes(
+                        (train.getId() + "|" + originalStatus + "|" + targetStatus + "|"
+                                + request.getReason().trim()).getBytes(StandardCharsets.UTF_8));
+        headers.set("Idempotency-Key", resolvedIdempotencyKey);
         if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
             headers.set("X-Gateway-Secret", internalServiceSecret);
         }
@@ -606,18 +686,87 @@ public class FleetService {
 
     private void logAuditEntry(String trainNumber, String vector, String opCode) {
         synchronized (auditChainLock) {
-            String id = "L-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 4);
-            String timestamp = LocalDateTime.now(KOLKATA).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
-            String previousHash = resolvePreviousHash();
-            String hash = computeSha256Hash(id, timestamp, trainNumber, vector, opCode, previousHash);
-            ledgerRepository.save(new AuditLedgerEntry(id, timestamp, trainNumber, vector, opCode, previousHash, hash));
+            String owner = UUID.randomUUID().toString();
+            boolean distributedLock = mongoTemplate != null;
+            Long sequence = distributedLock ? acquireAuditChainLease(owner) : null;
+            if (distributedLock && sequence == null) {
+                throw new DependentServiceUnavailableException(
+                        "Fleet audit ledger is busy; the operation could not be safely audited. Please retry.");
+            }
+            try {
+                String id = distributedLock
+                        ? "L-" + String.format(Locale.ROOT, "%020d", sequence)
+                        : "L-" + System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 4);
+                String timestamp = LocalDateTime.now(KOLKATA).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+                String previousHash = resolvePreviousHash();
+                String hash = computeSha256Hash(id, timestamp, trainNumber, vector, opCode, previousHash);
+                AuditLedgerEntry entry = new AuditLedgerEntry(
+                        id, timestamp, trainNumber, vector, opCode, previousHash, hash,
+                        sequence != null ? sequence : 0L);
+                ledgerRepository.save(entry);
+            } finally {
+                if (distributedLock) {
+                    releaseAuditChainLease(owner);
+                }
+            }
+        }
+    }
+
+    private Long acquireAuditChainLease(String owner) {
+        for (int attempt = 0; attempt < 20; attempt++) {
+            Instant now = Instant.now();
+            Query query = Query.query(Criteria.where("_id").is("fleet-audit-chain")
+                    .andOperator(new Criteria().orOperator(
+                            Criteria.where("expiresAt").lte(now),
+                            Criteria.where("expiresAt").exists(false))));
+            Update update = new Update()
+                    .set("owner", owner)
+                    .set("expiresAt", now.plusSeconds(30))
+                    .inc("sequence", 1L);
+            try {
+                Map<?, ?> lease = mongoTemplate.findAndModify(
+                        query, update, FindAndModifyOptions.options().upsert(true).returnNew(true),
+                        Map.class, "fleet_audit_chain_locks");
+                if (lease != null && owner.equals(lease.get("owner"))
+                        && lease.get("sequence") instanceof Number value) {
+                    return value.longValue();
+                }
+            } catch (DuplicateKeyException anotherInstanceOwnsLease) {
+                // Another instance owns the chain; briefly wait and retry.
+            } catch (RuntimeException lockFailure) {
+                log.error("Could not acquire distributed Fleet audit-chain lock.", lockFailure);
+                return null;
+            }
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private void releaseAuditChainLease(String owner) {
+        try {
+            Query query = Query.query(Criteria.where("_id").is("fleet-audit-chain").and("owner").is(owner));
+            Update release = new Update().set("expiresAt", Instant.EPOCH).unset("owner");
+            mongoTemplate.updateFirst(query, release, "fleet_audit_chain_locks");
+        } catch (RuntimeException releaseFailure) {
+            log.warn("Could not release distributed Fleet audit-chain lock; it will expire automatically.",
+                    releaseFailure);
         }
     }
 
     private String resolvePreviousHash() {
         if (mongoTemplate != null) {
-            Query q = new Query().with(Sort.by(Sort.Direction.DESC, "_id")).limit(1);
-            AuditLedgerEntry latest = mongoTemplate.findOne(q, AuditLedgerEntry.class);
+            Query sequenced = Query.query(Criteria.where("sequence").gt(0))
+                    .with(Sort.by(Sort.Direction.DESC, "sequence")).limit(1);
+            AuditLedgerEntry latest = mongoTemplate.findOne(sequenced, AuditLedgerEntry.class);
+            if (latest == null) {
+                Query legacy = new Query().with(Sort.by(Sort.Direction.DESC, "_id")).limit(1);
+                latest = mongoTemplate.findOne(legacy, AuditLedgerEntry.class);
+            }
             if (latest != null && latest.getHash() != null) {
                 return latest.getHash();
             }

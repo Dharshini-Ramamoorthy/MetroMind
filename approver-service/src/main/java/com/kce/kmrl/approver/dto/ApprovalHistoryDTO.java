@@ -1,6 +1,7 @@
 package com.kce.kmrl.approver.dto;
 
 import com.kce.kmrl.approver.entity.ApprovalStatus;
+import com.kce.kmrl.approver.entity.CallbackStatus;
 import com.kce.kmrl.approver.entity.RequestType;
 import java.time.LocalDateTime;
 
@@ -14,6 +15,8 @@ public class ApprovalHistoryDTO {
     private ApprovalStatus decision;
     private String comments;
     private LocalDateTime timestamp;
+    private CallbackStatus callbackStatus;
+    private String callbackError;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -38,4 +41,10 @@ public class ApprovalHistoryDTO {
 
     public LocalDateTime getTimestamp() { return timestamp; }
     public void setTimestamp(LocalDateTime timestamp) { this.timestamp = timestamp; }
+
+    public CallbackStatus getCallbackStatus() { return callbackStatus; }
+    public void setCallbackStatus(CallbackStatus callbackStatus) { this.callbackStatus = callbackStatus; }
+
+    public String getCallbackError() { return callbackError; }
+    public void setCallbackError(String callbackError) { this.callbackError = callbackError; }
 }

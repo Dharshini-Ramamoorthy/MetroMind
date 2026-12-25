@@ -15,6 +15,7 @@ public class AuditLedgerEntry {
     private String opCode;
     private String previousHash;
     private String hash;
+    private long sequence;
 
     public AuditLedgerEntry() {
     }
@@ -24,6 +25,11 @@ public class AuditLedgerEntry {
     }
 
     public AuditLedgerEntry(String id, String timestamp, String trainNumber, String vector, String opCode, String previousHash, String hash) {
+        this(id, timestamp, trainNumber, vector, opCode, previousHash, hash, 0L);
+    }
+
+    public AuditLedgerEntry(String id, String timestamp, String trainNumber, String vector,
+                            String opCode, String previousHash, String hash, long sequence) {
         this.id = id;
         this.timestamp = timestamp;
         this.trainNumber = trainNumber;
@@ -31,6 +37,7 @@ public class AuditLedgerEntry {
         this.opCode = opCode;
         this.previousHash = previousHash;
         this.hash = hash;
+        this.sequence = sequence;
     }
 
     public String getId() {
@@ -80,6 +87,9 @@ public class AuditLedgerEntry {
     public void setPreviousHash(String previousHash) {
         this.previousHash = previousHash;
     }
+
+    public long getSequence() { return sequence; }
+    public void setSequence(long sequence) { this.sequence = sequence; }
 
     public String getHash() {
         return hash;

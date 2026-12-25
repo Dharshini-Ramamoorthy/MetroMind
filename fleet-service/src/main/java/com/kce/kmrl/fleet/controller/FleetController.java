@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.HashMap;
@@ -56,8 +57,11 @@ public class FleetController {
     public ResponseEntity<Map<String, Object>> checkTrainAvailability(
             @PathVariable String trainId,
             @RequestParam String start,
-            @RequestParam String end) {
-        boolean available = service.isTrainAvailable(trainId, start, end);
+            @RequestParam String end,
+            @org.springframework.web.bind.annotation.RequestParam(value = "excludeTripId", required = false)
+            String excludeTripId,
+            @RequestParam(value = "serviceDate", required = false) String serviceDate) {
+        boolean available = service.isTrainAvailable(trainId, start, end, excludeTripId, serviceDate);
         String reason = available
                 ? "Train is operational, cleared by maintenance, and conflict-free for the requested window"
                 : "Train is unavailable due to maintenance, conflicting schedule assignment, or unverified dependency status";
@@ -89,7 +93,8 @@ public class FleetController {
     @PostMapping("/{trainId}/override")
     public ResponseEntity<Map<String, Object>> requestOverride(
             @PathVariable String trainId,
-            @Valid @RequestBody FleetOverrideRequest request) {
-        return ResponseEntity.ok(service.requestOverride(trainId, request));
+            @Valid @RequestBody FleetOverrideRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+        return ResponseEntity.ok(service.requestOverride(trainId, request, idempotencyKey));
     }
 }

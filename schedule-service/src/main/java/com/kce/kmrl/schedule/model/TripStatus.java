@@ -11,6 +11,8 @@ public enum TripStatus {
 
     AWAITING_REPLACEMENT,
 
+    DISRUPTED,
+
     CANCELLED,
 
     REJECTED,

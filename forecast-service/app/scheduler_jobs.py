@@ -37,9 +37,13 @@ Partial-failure handling (key design):
 """
 
 import logging
+import functools
+import uuid
+import threading
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Optional
+from pymongo.errors import DuplicateKeyError
 
 from app.timetable_generator import generate_daily_trip_proposals, TripProposal
 from app.schedule_client import submit_proposal
@@ -94,7 +98,7 @@ def _upsert_batch(service_date: str, batch_tag: str, source: str,
             "service_date":    service_date,
             "batch_tag":       batch_tag,
             "source":          source,
-            "submitted_at":    datetime.utcnow().isoformat(),
+            "submitted_at":    _now_ist().isoformat(),
             "status":          status,
             "trips_submitted": submitted,
             "trips_failed":    failed,
@@ -118,6 +122,71 @@ def _already_complete(service_date: str, batch_tag: str) -> bool:
     """True only if a previous run finished with ALL trips successfully submitted."""
     batch = _get_batch(service_date, batch_tag)
     return batch is not None and batch.get("status") == BATCH_STATUS_COMPLETE
+
+
+def _leased_job(key_builder):
+    """Prevent duplicate job execution across multiple forecast-service instances."""
+    def decorate(function):
+        @functools.wraps(function)
+        def wrapped(*args, **kwargs):
+            key = key_builder(*args, **kwargs)
+            owner = str(uuid.uuid4())
+            now = _now_ist()
+            lease_filter = {
+                "_id": key,
+                "$or": [
+                    {"expires_at": {"$lte": now}},
+                    {"owner": owner},
+                    {"expires_at": {"$exists": False}},
+                ],
+            }
+            try:
+                result = get_db().forecast_job_leases.update_one(
+                    lease_filter,
+                    {"$set": {"owner": owner, "expires_at": now + timedelta(hours=4)}},
+                    upsert=True,
+                )
+            except DuplicateKeyError:
+                log.info("Skipping %s because another instance owns lease %s.", function.__name__, key)
+                return {"status": "already_running", "job": key}
+            if result.matched_count == 0 and result.upserted_id is None:
+                return {"status": "already_running", "job": key}
+            stop_heartbeat = threading.Event()
+            lease_lost = threading.Event()
+
+            def renew_lease():
+                while not stop_heartbeat.wait(60):
+                    try:
+                        renewed = get_db().forecast_job_leases.update_one(
+                            {"_id": key, "owner": owner},
+                            {"$set": {"expires_at": _now_ist() + timedelta(hours=4)}},
+                        )
+                        if renewed.matched_count != 1:
+                            lease_lost.set()
+                            log.error("Lease ownership lost for forecast job %s.", key)
+                            return
+                    except Exception:
+                        # Do not silently assume ownership after a failed renewal.
+                        lease_lost.set()
+                        log.exception("Could not renew forecast job lease %s.", key)
+                        return
+
+            heartbeat = threading.Thread(
+                target=renew_lease,
+                name="forecast-lease-" + str(key),
+                daemon=True,
+            )
+            heartbeat.start()
+            try:
+                if lease_lost.is_set():
+                    return {"status": "lease_lost", "job": key}
+                return function(*args, **kwargs)
+            finally:
+                stop_heartbeat.set()
+                heartbeat.join(timeout=5)
+                get_db().forecast_job_leases.delete_one({"_id": key, "owner": owner})
+        return wrapped
+    return decorate
 
 
 # ---------------------------------------------------------------------------
@@ -160,6 +229,7 @@ def _submit_trips(trips: list, service_date: str, source: str,
 # Public entry points
 # ---------------------------------------------------------------------------
 
+@_leased_job(lambda *args, **kwargs: "nightly:" + (_now_ist().date() + timedelta(days=2)).isoformat())
 def generate_nightly_schedule(weather: str = "Clear", is_holiday: bool = False,
                                special_event: bool = False, force: bool = False) -> dict:
     """
@@ -182,6 +252,16 @@ def generate_nightly_schedule(weather: str = "Clear", is_holiday: bool = False,
     """
     target_date = (_now_ist().date() + timedelta(days=2)).isoformat()
     batch_tag   = "NIGHTLY"
+    previous_batch = _get_batch(target_date, batch_tag)
+
+    if force and previous_batch is not None:
+        previous_states = _load_trip_states(previous_batch)
+        if any(state.get("status") == "ok" for state in previous_states.values()):
+            return {
+                "service_date": target_date,
+                "status": "force_blocked",
+                "message": "At least one proposal was already accepted by Schedule Service. Reconcile or withdraw existing proposals before forcing a regenerated batch.",
+            }
 
     if not force and _already_complete(target_date, batch_tag):
         log.info(
@@ -197,9 +277,7 @@ def generate_nightly_schedule(weather: str = "Clear", is_holiday: bool = False,
 
     # On a force-run we start fresh; otherwise load any existing per-trip state
     # so we only retry the ones that failed last time.
-    existing_states = {} if force else _load_trip_states(
-        _get_batch(target_date, batch_tag)
-    )
+    existing_states = {} if force else _load_trip_states(previous_batch)
 
     trip_states = _submit_trips(trips, target_date, SOURCE_NIGHTLY,
                                 batch_tag, existing_states)
@@ -230,6 +308,7 @@ def generate_nightly_schedule(weather: str = "Clear", is_holiday: bool = False,
     }
 
 
+@_leased_job(lambda reason, *args, **kwargs: "reforecast:" + _now_ist().date().isoformat() + ":" + str(reason))
 def reforecast_midday(reason: str, weather: str = "Clear", incident: bool = False) -> dict:
     """
     Re-forecast from *now* to end of the operating day, for TODAY only.

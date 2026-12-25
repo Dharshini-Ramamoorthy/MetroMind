@@ -10,29 +10,40 @@ import org.springframework.http.ResponseEntity;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+                "EUREKA_USER=test-eureka",
+                "EUREKA_PASSWORD=test-eureka-password"
+        })
 class EurekaServerApplicationTests {
 
-	@LocalServerPort
-	private int port;
+    @LocalServerPort
+    private int port;
 
-	@Autowired
-	private TestRestTemplate restTemplate;
+    @Autowired
+    private TestRestTemplate restTemplate;
 
-	@Test
-	void contextLoads() {
-	}
+    @Test
+    void contextLoads() {
+    }
 
-	@Test
-	void eurekaApps_isAccessible() {
-		ResponseEntity<String> response = restTemplate.getForEntity("http://localhost:" + port + "/eureka/apps", String.class);
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-	}
+    @Test
+    void eurekaApps_requiresAuthenticationAndAllowsValidCredentials() {
+        ResponseEntity<String> unauthenticated = restTemplate.getForEntity(
+                "http://localhost:" + port + "/eureka/apps", String.class);
+        assertThat(unauthenticated.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
 
-	@Test
-	void actuatorHealth_isPublic() {
-		ResponseEntity<String> response = restTemplate.getForEntity("http://localhost:" + port + "/actuator/health", String.class);
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-	}
+        ResponseEntity<String> authenticated = restTemplate
+                .withBasicAuth("test-eureka", "test-eureka-password")
+                .getForEntity("http://localhost:" + port + "/eureka/apps", String.class);
+        assertThat(authenticated.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void actuatorHealth_isPublic() {
+        ResponseEntity<String> response = restTemplate.getForEntity(
+                "http://localhost:" + port + "/actuator/health", String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
 }
-

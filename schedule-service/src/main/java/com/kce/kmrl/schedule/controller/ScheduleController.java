@@ -7,7 +7,9 @@ import com.kce.kmrl.schedule.dto.ProposeTripRequest;
 import com.kce.kmrl.schedule.dto.StatusUpdateRequest;
 import com.kce.kmrl.schedule.dto.WithdrawTrainRequest;
 import com.kce.kmrl.schedule.dto.WithdrawTrainResponse;
+import com.kce.kmrl.schedule.dto.TripDisruptionRequest;
 import com.kce.kmrl.schedule.model.ScheduleTrip;
+import com.kce.kmrl.schedule.model.ServiceDisruption;
 import com.kce.kmrl.schedule.service.ScheduleService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -42,6 +44,32 @@ public class ScheduleController {
         return ResponseEntity.ok(response);
     }
 
+    @PreAuthorize("hasRole('SYSTEM')")
+    @PostMapping("/trips/{tripId}/disruptions")
+    public ResponseEntity<ServiceDisruption> reportTripDisruption(
+            @PathVariable String tripId,
+            @RequestBody TripDisruptionRequest request,
+            Authentication authentication) {
+        String actor = authentication != null ? authentication.getName() : "unknown";
+        return ResponseEntity.ok(service.reportTripDisruption(tripId, request, actor));
+    }
+
+    @GetMapping("/trips/{tripId}/disruptions")
+    public ResponseEntity<List<ServiceDisruption>> getTripDisruptions(@PathVariable String tripId) {
+        return ResponseEntity.ok(service.getTripDisruptions(tripId));
+    }
+
+    @PreAuthorize("hasRole('SYSTEM')")
+    @PatchMapping("/disruptions/{disruptionId}/handling")
+    public ResponseEntity<ServiceDisruption> updateDisruptionHandling(
+            @PathVariable String disruptionId,
+            @RequestBody Map<String, String> request,
+            Authentication authentication) {
+        String actor = authentication != null ? authentication.getName() : "unknown";
+        return ResponseEntity.ok(service.updateDisruptionHandling(
+                disruptionId, request.get("status"), request.get("notes"), actor));
+    }
+
     @PreAuthorize("hasAnyRole('OC','SYSTEM')")
     @PostMapping("/propose")
     public ResponseEntity<ScheduleTrip> proposeTrip(
@@ -50,7 +78,8 @@ public class ScheduleController {
         String callerRole = authentication != null
                 ? authentication.getAuthorities().stream().findFirst().map(Object::toString).orElse("")
                 : "";
-        return ResponseEntity.ok(service.proposeTrip(request, callerRole));
+        String callerUserId = authentication != null ? authentication.getName() : "unknown";
+        return ResponseEntity.ok(service.proposeTrip(request, callerRole, callerUserId));
     }
 
     @GetMapping("/trips/date/{serviceDate}")
@@ -72,7 +101,17 @@ public class ScheduleController {
         String callerRole = authentication != null
                 ? authentication.getAuthorities().stream().findFirst().map(Object::toString).orElse("")
                 : "";
-        return ResponseEntity.ok(service.adjustTrip(tripId, request, callerRole));
+        String callerUserId = authentication != null ? authentication.getName() : "unknown";
+        return ResponseEntity.ok(service.adjustTrip(tripId, request, callerRole, callerUserId));
+    }
+
+    @PreAuthorize("hasRole('SYSTEM')")
+    @PostMapping("/trips/{tripId}/modification-decision")
+    public ResponseEntity<ScheduleTrip> applyModificationDecision(
+            @PathVariable String tripId,
+            @RequestBody Map<String, String> request) {
+        return ResponseEntity.ok(service.applyModificationDecision(
+                tripId, request.get("status"), request.get("comments")));
     }
 
     @PreAuthorize("hasAnyRole('OC','SADA','SYSTEM')")
@@ -88,7 +127,7 @@ public class ScheduleController {
     }
 
 
-    @PreAuthorize("hasRole('OC')")
+    @PreAuthorize("hasRole('ADMIN')")
     @DeleteMapping("/trips/{tripId}")
     public ResponseEntity<Map<String, String>> deleteProposedTrip(
             @PathVariable String tripId,
@@ -165,6 +204,7 @@ public class ScheduleController {
         return ResponseEntity.ok(Map.of(
             "message", "Granular trip decisions applied for " + request.getServiceDate().trim(),
             "approvedCount", result.getOrDefault("approved", 0),
+            "missedCount", result.getOrDefault("missed", 0),
             "rejectedCount", result.getOrDefault("rejected", 0)
         ));
     }

@@ -39,7 +39,7 @@ public class ReportGenerationService {
     }
 
     public LiveSummaryDto fetchLiveSummary(ReportCategory category) {
-        if (category == ReportCategory.OVERALL || category == ReportCategory.ALERTS || category == ReportCategory.SAFETY) {
+        if (category == ReportCategory.OVERALL) {
             return fetchLiveSummary();
         }
 
@@ -72,7 +72,13 @@ public class ReportGenerationService {
             case FLEET -> sb.append(fleetSentence(live));
             case MAINTENANCE -> sb.append(maintenanceSentence(live));
             case SCHEDULE -> sb.append(scheduleSentence(live));
-            case ALERTS, SAFETY, OVERALL -> sb
+            case ALERTS -> sb.append(
+                    "Alert-specific source data is not connected to Report Service. "
+                            + "No alert counts or incident metrics are included in this report.");
+            case SAFETY -> sb.append(
+                    "Safety-specific source data is not connected to Report Service. "
+                            + "No safety or interlocking metrics are included in this report.");
+            case OVERALL -> sb
                     .append(fleetSentence(live)).append(" ")
                     .append(maintenanceSentence(live)).append(" ")
                     .append(scheduleSentence(live));

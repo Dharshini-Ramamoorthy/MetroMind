@@ -23,6 +23,7 @@ const SANS    = "'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto,
 const MONO    = "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Courier New', monospace";
 function StatusBadge({ status, trainPulled }) {
     const cfg = {
+        SCHEDULED: { bg: "rgba(59,130,246,0.1)", color: "#1D4ED8", icon: <Clock size={10}/>, label: "SCHEDULED" },
         OPEN: { bg: "rgba(0,150,136,0.1)", color: teal, icon: <Wrench size={10}/>, label: "OPEN" },
         IN_PROGRESS: { bg: "rgba(245,158,11,0.12)", color: "#92400E", icon: <Clock size={10}/>, label: "IN PROGRESS" },
         // Same violet used for "pending approval" elsewhere in the app
@@ -101,7 +102,7 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
                             prio = "Medium";
                     }
                     let st = "IN_PROGRESS";
-                    const VALID_STATUSES = ["OPEN", "IN_PROGRESS", "PENDING_CLOSURE", "COMPLETED", "REJECTED", "CANCELLED"];
+                    const VALID_STATUSES = ["OPEN", "SCHEDULED", "IN_PROGRESS", "PENDING_CLOSURE", "COMPLETED", "REJECTED", "CANCELLED"];
                     if (item.status) {
                         const s = String(item.status).toUpperCase();
                         if (VALID_STATUSES.includes(s))
@@ -219,7 +220,7 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
     // only happens through a SADA decision on the Approver Panel, never a
     // direct edit here.
     const handleCancelTicket = async (id) => {
-        if (!window.confirm("Cancel this ticket and return the train to Standby? This can't be undone."))
+        if (!window.confirm("Cancel this ticket before the train is withdrawn from service? This can't be undone."))
             return;
         const token = localStorage.getItem("auth_token");
         const headers = {
@@ -227,12 +228,11 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
         };
         try {
-            const response = await fetch(`${MAINTENANCE_API_BASE_URL}/tickets/${id}/status`, {
+            const response = await fetch(`${MAINTENANCE_API_BASE_URL}/tickets/${id}/cancel`, {
                 method: "PATCH",
                 headers,
                 body: JSON.stringify({
-                    status: "CANCELLED",
-                    approverComments: `Ticket cancelled by ${userName}`,
+                    comments: `Ticket cancelled by ${userName}`,
                 }),
             });
             if (response.ok) {
@@ -389,12 +389,10 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
     const visibleResolved = (isNarrowedByUser || showAllResolved) ? resolved : resolved.slice(0, RECENT_RESOLVED_LIMIT);
     const hiddenResolvedCount = (isNarrowedByUser || showAllResolved) ? 0 : Math.max(0, resolved.length - RECENT_RESOLVED_LIMIT);
     const filteredRecords = [...unresolved, ...visibleResolved].sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-    // Maintenance page mirrors Schedule page's role rules, inverted:
-    // MaintenanceController's POST /tickets and PATCH /tickets/{id}/status
-    // are @PreAuthorize("hasAnyRole('MDS','SADA')") on the backend - OC
-    // (Operations Controller) is read-only here, same as MDS is read-only
-    // on the Schedule page's "Propose Timetable Run" action.
-    const canManage = userRole === "ROLE_MAINTENANCE_MANAGER" || userRole === "ROLE_ADMIN";
+    // The frontend normalizes backend MDS to ROLE_MAINTENANCE_MANAGER
+    // in App.jsx. Only that normalized role can create, cancel, or manage
+    // maintenance job cards; ADMIN and all other roles remain read-only.
+    const canManage = userRole === "ROLE_MAINTENANCE_MANAGER";
     return (<div style={{ minHeight: "100vh", background: "#F8FAFC", display: "flex", flexDirection: "column" }}>
       <SharedHeader activePage="maintenance" isSignedIn={isSignedIn} onNavigate={onNavigate} onLogOut={onLogOut} userName={userName} userRole={userRole}/>
 
@@ -500,19 +498,19 @@ export default function MaintenancePage({ user, userName = user?.username || "Ma
                       <td style={{ padding: "14px 20px" }}>
                         {!canManage ? (<span style={{ fontFamily: SANS, fontSize: 11.5, color: inkM, fontStyle: "italic" }} title="Only Maintenance Supervisors and System Admins can act on maintenance tickets.">
                             Read-only
-                          </span>) : rec.status === "IN_PROGRESS" || rec.status === "OPEN" ? (<div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          </span>) : (rec.status === "IN_PROGRESS" || rec.status === "OPEN" || rec.status === "SCHEDULED") ? (<div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                             <button onClick={() => openCofModal(rec.id)} style={{
                     padding: "5px 12px", borderRadius: 7, border: "none", background: teal,
                     fontFamily: SANS, fontSize: 11.5, fontWeight: 700, color: "#fff", cursor: "pointer",
                 }}>
                               File CoF
                             </button>
-                            <button onClick={() => handleCancelTicket(rec.id)} style={{
+                            {(rec.status === "OPEN" || rec.status === "SCHEDULED") && !rec.trainPulled && <button onClick={() => handleCancelTicket(rec.id)} style={{
                     padding: "5px 12px", borderRadius: 7, border: `1px solid ${bd}`, background: "#fff",
                     fontFamily: SANS, fontSize: 11.5, fontWeight: 600, color: rose, cursor: "pointer",
                 }}>
                               Cancel
-                            </button>
+                            </button>}
                           </div>) : rec.status === "PENDING_CLOSURE" ? (<div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
                             <span style={{ fontFamily: SANS, fontSize: 11.5, color: "#7C3AED", fontWeight: 700 }}>
                               Awaiting SADA Approval

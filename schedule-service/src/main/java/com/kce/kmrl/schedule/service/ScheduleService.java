@@ -20,11 +20,17 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import com.kce.kmrl.schedule.model.ServiceDisruption;
+import com.kce.kmrl.schedule.dto.TripDisruptionRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -67,6 +73,9 @@ public class ScheduleService {
     @org.springframework.beans.factory.annotation.Autowired
     private ScheduleGenerationLockService generationLockService;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private MongoTemplate mongoTemplate;
+
     private static final class DateLockEntry {
         final java.util.concurrent.locks.ReentrantLock lock = new java.util.concurrent.locks.ReentrantLock();
         int waiters = 0;
@@ -90,19 +99,19 @@ public class ScheduleService {
     private String internalServiceSecret;
 
     @Value("${schedule.fallback-peak-fleet:20}")
-    private int fallbackPeakFleet;
+    private int fallbackPeakFleet = 20;
 
     @Value("${schedule.fallback-peak-slot-fleet:14}")
-    private int fallbackPeakSlotFleet;
+    private int fallbackPeakSlotFleet = 14;
 
     @Value("${schedule.fallback-offpeak-slot-fleet:8}")
-    private int fallbackOffpeakSlotFleet;
+    private int fallbackOffpeakSlotFleet = 8;
 
     @Value("${schedule.max-yard-reserve:3}")
-    private int maxYardReserve;
+    private int maxYardReserve = 3;
 
-    @Value("${schedule.min-yard-reserve:2}")
-    private int minYardReserve;
+    @Value("${schedule.trip-duration-minutes:45}")
+    private int tripDurationMinutes = 45;
 
     public ScheduleService(ScheduleTripRepository tripRepository,
                            DynamicScheduleEngine scheduleEngine,
@@ -121,6 +130,7 @@ public class ScheduleService {
     }
 
     public List<ScheduleTrip> generateFullDayScheduleForDate(String serviceDate, String triggeredBy) {
+        LocalDateTime requestedAt = TimeUtil.nowDateTime();
         long totalStart = System.currentTimeMillis();
         if (!hasText(serviceDate)) throw new IllegalArgumentException("serviceDate is required.");
 
@@ -169,7 +179,7 @@ public class ScheduleService {
             }, renewIntervalSeconds, renewIntervalSeconds, java.util.concurrent.TimeUnit.SECONDS);
 
             trainAssignmentService.clearCache();
-            return generateFullDayScheduleLocked(serviceDate, date, triggeredBy, totalStart, lockLost);
+            return generateFullDayScheduleLocked(serviceDate, date, triggeredBy, totalStart, lockLost, requestedAt);
         } finally {
             if (renewalExecutor != null) {
                 renewalExecutor.shutdownNow();
@@ -190,9 +200,14 @@ public class ScheduleService {
 
     private List<ScheduleTrip> generateFullDayScheduleLocked(String serviceDate, LocalDate date,
                                                              String triggeredBy, long totalStart,
-                                                             java.util.concurrent.atomic.AtomicBoolean lockLost) {
+                                                             java.util.concurrent.atomic.AtomicBoolean lockLost,
+                                                             LocalDateTime requestedAt) {
         boolean isToday = date.equals(TimeUtil.todayDate());
-        int nowM = isToday ? TimeUtil.nowMinutes() : TimeUtil.SERVICE_START_MIN;
+        int requestedMinute = requestedAt.getHour() * 60 + requestedAt.getMinute();
+        if (requestedAt.getSecond() > 0 || requestedAt.getNano() > 0) {
+            requestedMinute++;
+        }
+        int nowM = isToday ? requestedMinute : TimeUtil.SERVICE_START_MIN;
 
         List<ScheduleTrip> existing = tripRepository.findByServiceDate(serviceDate);
         List<ScheduleTrip> preservedTrips = new ArrayList<>();
@@ -206,13 +221,16 @@ public class ScheduleService {
                     staleDrafts.add(existingTrip);
                     continue;
                 }
-                if (isToday && (existingTrip.getStatus() == TripStatus.ACTIVE
+                boolean invalidFutureActive = isToday
+                        && existingTrip.getStatus() == TripStatus.ACTIVE
+                        && existingTrip.getStartMinutes() > nowM;
+                if (isToday && !invalidFutureActive && (existingTrip.getStatus() == TripStatus.ACTIVE
+                        || existingTrip.getStatus() == TripStatus.DELAYED
                         || existingTrip.getStatus() == TripStatus.COMPLETED
-                        || existingTrip.getEndMinutes() <= nowM)) {
-                    if (existingTrip.getEndMinutes() <= nowM && existingTrip.getStatus() != TripStatus.COMPLETED) {
-                        existingTrip.setStatus(TripStatus.COMPLETED);
-                        preservedUpdated.add(existingTrip);
-                    }
+                        || existingTrip.getStatus() == TripStatus.DISRUPTED
+                        || existingTrip.getStatus() == TripStatus.CANCELLED
+                        || existingTrip.getStatus() == TripStatus.MISSED)) {
+                    // Preserve actual operational outcomes; do not infer completion from the clock.
                     preservedTrips.add(existingTrip);
                 } else {
                     obsoleteTrips.add(existingTrip);
@@ -224,7 +242,10 @@ public class ScheduleService {
             }
         }
 
-        final int TRIP_DURATION_MIN = 45;
+        if (tripDurationMinutes <= 0) {
+            throw new IllegalStateException("schedule.trip-duration-minutes must be greater than zero.");
+        }
+        final int tripDuration = tripDurationMinutes;
         final int DAY_START = TimeUtil.SERVICE_START_MIN;
         final int DAY_END = TimeUtil.SERVICE_END_MIN;
 
@@ -263,8 +284,8 @@ public class ScheduleService {
                 ? Math.min(maxDemandFleet, candidatePool.size())
                 : Math.min(fallbackPeakFleet, candidatePool.size());
 
-        int reserveCount = Math.min(maxYardReserve, Math.max(minYardReserve, candidatePool.size() - peakFleetCount));
-        reserveCount = Math.min(reserveCount, Math.max(0, candidatePool.size() - 1));
+        int surplusFleet = Math.max(0, candidatePool.size() - peakFleetCount);
+        int reserveCount = Math.min(maxYardReserve, surplusFleet);
 
         List<TrainAssetDto> activePool = new ArrayList<>(candidatePool.subList(0, candidatePool.size() - reserveCount));
         if (activePool.isEmpty()) {
@@ -310,7 +331,8 @@ public class ScheduleService {
                 }
             }
             int seq = preservedTrips.size() + 1;
-            double cursor = DAY_START;
+            // Generate only future departures for today's service.
+            double cursor = Math.max(DAY_START, isToday ? nowM : DAY_START);
 
             int lastDepartureMin = (festival || holiday) ? (23 * 60) : (22 * 60 + 30);
             while (cursor <= lastDepartureMin) {
@@ -327,10 +349,12 @@ public class ScheduleService {
 
                 boolean isAiForecastAvailable = (forecast != null && forecast.getRecommendedHeadwaySeconds() > 0);
                 boolean isPeakHour = isAiForecastAvailable
-                        ? (forecast.getPredictedSurgeMultiplier() >= 1.2 || forecast.getRecommendedFleetSize() >= 11)
+                        ? isPeakForecast(forecast)
                         : ((startM >= 7 * 60 && startM < 10 * 60 + 30) || (startM >= 17 * 60 && startM < 20 * 60));
                 boolean isEarlyMorning = startM < 7 * 60;
-                boolean isOffPeak = !isPeakHour && (startM >= 10 * 60 + 30 && startM < 17 * 60);
+                boolean isOffPeak = isAiForecastAvailable
+                        ? !isPeakHour
+                        : (!isPeakHour && (startM >= 10 * 60 + 30 && startM < 17 * 60));
 
                 int baseHeadwaySec = isAiForecastAvailable
                         ? forecast.getRecommendedHeadwaySeconds()
@@ -351,7 +375,7 @@ public class ScheduleService {
                         ? Math.min(forecastFleet, activePool.size())
                         : (isPeakHour ? Math.min(fallbackPeakSlotFleet, activePool.size()) : Math.min(fallbackOffpeakSlotFleet, activePool.size()));
 
-                int endM = startM + TRIP_DURATION_MIN;
+                int endM = startM + tripDuration;
                 if (endM > 24 * 60) break;
 
                 long concurrentNow = trips.stream()
@@ -359,6 +383,9 @@ public class ScheduleService {
                         .count();
 
                 if (concurrentNow >= slotFleetCeiling) {
+                    log.info("SLOT CAPACITY SKIP {}:{} demandFleet={} concurrentTrips={} dispatchInterval={}min",
+                            startM / 60, String.format("%02d", startM % 60),
+                            forecastFleet, concurrentNow, String.format("%.2f", dispatchIntervalMin));
                     cursor += dispatchIntervalMin;
                     continue;
                 }
@@ -401,6 +428,7 @@ public class ScheduleService {
 
                     long activeRunning = trainNextRoute.keySet().stream()
                             .filter(tid -> !trainParkedUntil.containsKey(tid))
+                            .filter(tid -> !trainAtDepot.contains(tid))
                             .filter(tid -> trainLastEnd.getOrDefault(tid, -1) >= 0)
                             .count();
 
@@ -408,6 +436,7 @@ public class ScheduleService {
 
                         List<String> parkCandidates = trainNextRoute.keySet().stream()
                                 .filter(tid -> !trainParkedUntil.containsKey(tid))
+                                .filter(tid -> !trainAtDepot.contains(tid))
                                 .filter(tid -> trainLastEnd.getOrDefault(tid, -1) >= 0)
                                 .filter(tid -> trainLastEnd.getOrDefault(tid, -1) <= startM)
                                 .sorted(Comparator.comparingDouble((String tid) ->
@@ -423,15 +452,27 @@ public class ScheduleService {
 
                             if ("ALUVA".equals(parkAt) && aluvaParked < ALUVA_POCKET_CAPACITY) {
                                 trainParkedAt.put(tid, "ALUVA");
-                                trainParkedUntil.put(tid, 17 * 60);
+                                int nextPeakMinute = forecastCache.entrySet().stream()
+                                        .filter(entry -> entry.getKey() > startM && entry.getValue() != null)
+                                        .filter(entry -> isPeakForecast(entry.getValue()))
+                                        .mapToInt(Map.Entry::getKey)
+                                        .min()
+                                        .orElse(DAY_END);
+                                trainParkedUntil.put(tid, nextPeakMinute);
                                 activeRunning--;
-                                log.debug("Train {} (high mileage {}) parked Aluva pocket until 17:00", tid,
+                                log.debug("Train {} (high mileage {}) parked in Aluva pocket until the next forecast peak", tid,
                                         String.format("%.0f", trainAccumMileage.getOrDefault(tid, 0.0)));
                             } else if ("THRIPPUNITHURA".equals(parkAt) && tptParked < THRIPPUNITHURA_POCKET_CAPACITY) {
                                 trainParkedAt.put(tid, "THRIPPUNITHURA");
-                                trainParkedUntil.put(tid, 17 * 60);
+                                int nextPeakMinute = forecastCache.entrySet().stream()
+                                        .filter(entry -> entry.getKey() > startM && entry.getValue() != null)
+                                        .filter(entry -> isPeakForecast(entry.getValue()))
+                                        .mapToInt(Map.Entry::getKey)
+                                        .min()
+                                        .orElse(DAY_END);
+                                trainParkedUntil.put(tid, nextPeakMinute);
                                 activeRunning--;
-                                log.debug("Train {} (high mileage {}) parked Thrippunithura pocket until 17:00", tid,
+                                log.debug("Train {} (high mileage {}) parked in Thrippunithura pocket until the next forecast peak", tid,
                                         String.format("%.0f", trainAccumMileage.getOrDefault(tid, 0.0)));
                             }
                         }
@@ -455,7 +496,7 @@ public class ScheduleService {
                     eligiblePool = activePool.stream()
                             .filter(tr -> !trainParkedUntil.containsKey(tr.getId()))
                             .filter(tr -> !trainAtDepot.contains(tr.getId()))
-                            .filter(tr -> trainLastEnd.getOrDefault(tr.getId(), -1) >= 0)
+                            // Include unused standby trains; the assignment service validates whether each can safely take this trip.
                             .collect(Collectors.toList());
 
                     if (eligiblePool.isEmpty()) {
@@ -499,12 +540,12 @@ public class ScheduleService {
                 }
 
                 StringBuilder assignmentReason = new StringBuilder();
-                TrainAssetDto bestTrain = trainAssignmentService.findSafeTrain(trip, trips, tripsByTrain, eligiblePool, assignmentReason);
+                TrainAssetDto bestTrain = trainAssignmentService.findSafeTrain(trip, trips, tripsByTrain, eligiblePool, assignmentReason, isPeakHour);
 
                 if (bestTrain == null) {
                     trip.setRouteName(otherRoute);
                     StringBuilder altReason = new StringBuilder();
-                    TrainAssetDto altTrain = trainAssignmentService.findSafeTrain(trip, trips, tripsByTrain, eligiblePool, altReason);
+                    TrainAssetDto altTrain = trainAssignmentService.findSafeTrain(trip, trips, tripsByTrain, eligiblePool, altReason, isPeakHour);
                     if (altTrain != null) {
                         bestTrain = altTrain;
                         assignmentReason = altReason;
@@ -520,7 +561,7 @@ public class ScheduleService {
                     for (int offsetMinutes : minuteOffsets) {
                         int tempStart = startM + offsetMinutes;
                         int tempEnd   = endM   + offsetMinutes;
-                        if (tempStart < DAY_START || tempEnd > 24 * 60 || tempStart == startM) continue;
+                        if (tempStart < DAY_START || tempEnd > 24 * 60 || tempStart == startM || (isToday && tempStart < nowM)) continue;
 
                         ScheduleTrip tempTrip = new ScheduleTrip();
                         tempTrip.setId(tripId); tempTrip.setTripCode(tripCode);
@@ -533,7 +574,7 @@ public class ScheduleService {
                         if (safetyValidator.validateHeadways(tempTrip, trips, null) &&
                             safetyValidator.validateTrackOccupancy(tempTrip, trips, null)) {
                             StringBuilder shiftReason = new StringBuilder();
-                            TrainAssetDto shifted = trainAssignmentService.findSafeTrain(tempTrip, trips, tripsByTrain, eligiblePool, shiftReason);
+                            TrainAssetDto shifted = trainAssignmentService.findSafeTrain(tempTrip, trips, tripsByTrain, eligiblePool, shiftReason, isPeakHour);
                             if (shifted != null) {
                                 trip.setStartMinutes(tempStart); trip.setEndMinutes(tempEnd);
                                 trip.setStartTime(tempTrip.getStartTime()); trip.setEndTime(tempTrip.getEndTime());
@@ -546,8 +587,9 @@ public class ScheduleService {
                 }
 
                 if (bestTrain == null) {
-                    log.debug("No eligible train for slot {}:{} (concurrent={}, ceiling={}) — skipping slot.",
-                            startM / 60, String.format("%02d", startM % 60), concurrentNow, slotFleetCeiling);
+                    log.info("TRAIN ASSIGNMENT SKIP {}:{} (concurrent={}, ceiling={}, eligibleTrains={}, forecastFleet={})",
+                            startM / 60, String.format("%02d", startM % 60),
+                            concurrentNow, slotFleetCeiling, eligiblePool.size(), forecastFleet);
 
                     if (startM >= 21 * 60) break;
 
@@ -577,15 +619,8 @@ public class ScheduleService {
                 trainAccumMileage.merge(bestTrain.getId(), 25.6, Double::sum);
                 trainNextRoute.put(bestTrain.getId(), ROUTE_A.equals(routeName) ? ROUTE_B : ROUTE_A);
 
-                TripStatus status = TripStatus.PROPOSED;
-                if (isToday) {
-                    if (trip.getEndMinutes() <= nowM) {
-                        status = TripStatus.COMPLETED;
-                    } else if (trip.getStartMinutes() <= nowM && trip.getEndMinutes() > nowM) {
-                        status = TripStatus.ACTIVE;
-                    }
-                }
-                trip.setStatus(status);
+                // Only SADA approval and dispatch can advance this trip's lifecycle.
+                trip.setStatus(TripStatus.PROPOSED);
                 trips.add(trip);
                 tripsByTrain.computeIfAbsent(bestTrain.getId(), k -> new ArrayList<>()).add(trip);
 
@@ -655,58 +690,91 @@ public class ScheduleService {
             }
             log.info("DB SAVE TIME = {} ms ({} new, {} preserved)", System.currentTimeMillis() - t, newTrips.size(), preservedTrips.size());
 
-            if (isToday) {
-                List<String> updatedToInService = new ArrayList<>();
-                String failedTrainId = null;
+            // Fleet state is changed by dispatch and withdrawal, not by schedule generation.
 
-                for (TrainAssetDto train : activePool) {
-                    if (fleetClient.updateTrainStatus(train.getId(), "IN_SERVICE")) {
-                        updatedToInService.add(train.getId());
-                    } else {
-                        failedTrainId = train.getId();
-                        break;
-                    }
-                }
-                if (failedTrainId == null) {
-                    for (TrainAssetDto train : yardReserveFleet) {
-                        if (!fleetClient.updateTrainStatus(train.getId(), "STANDBY")) {
-                            failedTrainId = train.getId();
-                            break;
-                        }
-                    }
-                }
-                if (failedTrainId != null) {
-                    log.error("Fleet status synchronization failed for train {} during today's schedule activation ({}); rolling back generated trips.",
-                            failedTrainId, serviceDate);
-                    for (String tid : updatedToInService) {
-                        fleetClient.updateTrainStatus(tid, "STANDBY");
-                    }
-                    if (!newTrips.isEmpty()) {
-                        tripRepository.deleteAll(newTrips);
-                    }
-                    if (!obsoleteTrips.isEmpty()) {
-                        tripRepository.saveAll(obsoleteTrips);
-                    }
-                    throw new DependentServiceUnavailableException(
-                            "Schedule generation aborted: fleet-service failed to synchronize train " + failedTrainId + ".");
-                }
-            }
-
-            List<ScheduleTrip> finalTrips = new ArrayList<>(preservedTrips);
-            finalTrips.addAll(newTrips);
-
-            log.info("Generated {} operational trips for {} (peak-fleet={}, yard-reserve={}, preserved={}).",
+            log.info("Generated {} NEW future PROPOSED trips for {} (peak-fleet={}, yard-reserve={}, historical/operational trips preserved={}).",
                     newTrips.size(), serviceDate, peakFleetCount, reserveCount, preservedTrips.size());
 
             t = System.currentTimeMillis();
-            pushBatchApprovalTask(serviceDate, finalTrips.size(), triggeredBy, forecastFallbackActive);
+            // Approval task counts only this generation batch, never preserved history.
+            pushBatchApprovalTask(serviceDate, newTrips.size(), triggeredBy, forecastFallbackActive);
             log.info("APPROVER TIME = {} ms", System.currentTimeMillis() - t);
 
             log.info("TOTAL GENERATION TIME = {} ms", System.currentTimeMillis() - totalStart);
-            return finalTrips;
+            // Return only newly generated proposals. Preserved COMPLETED/ACTIVE/etc.
+            // records remain stored as history but are not reported as newly generated.
+            return newTrips;
         } finally {
             scheduleLock.unlock();
         }
+    }
+
+
+    public ServiceDisruption reportTripDisruption(String tripId, TripDisruptionRequest request, String actor) {
+        if (request == null || !hasText(request.getReason()) || !hasText(request.getLastKnownStation())) {
+            throw new IllegalArgumentException("reason and lastKnownStation are required.");
+        }
+        if (request.getEstimatedAffectedPassengers() != null && request.getEstimatedAffectedPassengers() < 0) {
+            throw new IllegalArgumentException("estimatedAffectedPassengers cannot be negative.");
+        }
+        ScheduleTrip trip = tripRepository.findById(tripId)
+                .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
+        if (trip.getStatus() != TripStatus.ACTIVE && trip.getStatus() != TripStatus.DELAYED) {
+            throw new IllegalStateException("Only an ACTIVE or DELAYED trip can be reported as an in-progress disruption.");
+        }
+        if (!hasText(trip.getAssignedTrainId())) {
+            throw new IllegalStateException("The disrupted trip has no assigned train.");
+        }
+        scheduleEngine.withdrawTrain(trip.getAssignedTrainId(), true);
+        ScheduleTrip updatedTrip = tripRepository.findById(tripId).orElse(trip);
+        if (updatedTrip.getStatus() != TripStatus.DISRUPTED) {
+            throw new IllegalStateException("Could not mark the active trip DISRUPTED; verify fleet withdrawal before retrying.");
+        }
+        ServiceDisruption disruption = new ServiceDisruption();
+        disruption.setId(UUID.randomUUID().toString());
+        disruption.setTripId(tripId);
+        disruption.setTrainId(trip.getAssignedTrainId());
+        disruption.setReason(request.getReason().trim());
+        disruption.setSeverity(hasText(request.getSeverity()) ? request.getSeverity().trim().toUpperCase(Locale.ROOT) : "UNSPECIFIED");
+        disruption.setLastKnownStation(request.getLastKnownStation().trim());
+        disruption.setEstimatedAffectedPassengers(request.getEstimatedAffectedPassengers());
+        disruption.setStatus("OPEN");
+        disruption.setPassengerHandlingStatus("PENDING_CONTROL_ROOM_ACTION");
+        disruption.setOperationalNotes(request.getOperationalNotes());
+        disruption.setReportedBy(hasText(actor) ? actor : "unknown");
+        disruption.setReportedAt(Instant.now());
+        return mongoTemplate.save(disruption);
+    }
+
+    public List<ServiceDisruption> getTripDisruptions(String tripId) {
+        return mongoTemplate.find(Query.query(Criteria.where("tripId").is(tripId)), ServiceDisruption.class);
+    }
+
+    public ServiceDisruption updateDisruptionHandling(String disruptionId, String status, String notes, String actor) {
+        if (!hasText(status)) throw new IllegalArgumentException("Passenger-handling status is required.");
+        Set<String> allowed = Set.of("PENDING_CONTROL_ROOM_ACTION", "PASSENGERS_ALIGHTED",
+                "PASSENGERS_TRANSFERRED", "ALTERNATIVE_SERVICE_ARRANGED", "RESOLVED");
+        String normalized = status.trim().toUpperCase(Locale.ROOT);
+        if (!allowed.contains(normalized)) throw new IllegalArgumentException("Unsupported passenger-handling status: " + status);
+        ServiceDisruption disruption = mongoTemplate.findById(disruptionId, ServiceDisruption.class);
+        if (disruption == null) throw new IllegalArgumentException("Disruption not found: " + disruptionId);
+        disruption.setPassengerHandlingStatus(normalized);
+        disruption.setStatus("RESOLVED".equals(normalized) ? "CLOSED" : "OPEN");
+        if (notes != null) disruption.setOperationalNotes(notes);
+        disruption.setUpdatedBy(hasText(actor) ? actor : "unknown");
+        disruption.setUpdatedAt(Instant.now());
+        return mongoTemplate.save(disruption);
+    }
+
+    private boolean isPeakForecast(ForecastScheduleResponse forecast) {
+        if (forecast == null) {
+            return false;
+        }
+        if (forecast.getIsPeak() != null) {
+            return forecast.getIsPeak();
+        }
+        return forecast.getPredictedSurgeMultiplier() >= 1.2
+                || forecast.getEstimatedCapacityPct() >= 85;
     }
 
     private void validateGeneratedSchedule(List<ScheduleTrip> newTrips, List<ScheduleTrip> preservedTrips, String serviceDate) {
@@ -750,8 +818,8 @@ public class ScheduleService {
 
             var requestSpec = loadBalancedRestClient.post()
                     .uri("http://approver-service/api/approver/tasks/submit")
-                    .header("X-User-Id", "schedule-service")
-                    .header("X-User-Role", "SADA");
+                    .header("X-User-Id", hasText(triggeredBy) ? triggeredBy : "schedule-service")
+                    .header("X-User-Role", hasText(triggeredBy) && !"AI_CRON".equalsIgnoreCase(triggeredBy) ? "OC" : "SYSTEM");
             if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
                 requestSpec.header("X-Gateway-Secret", internalServiceSecret);
             }
@@ -765,7 +833,7 @@ public class ScheduleService {
         }
     }
 
-    private void pushSingleTripApprovalTask(ScheduleTrip trip, String triggeredBy) {
+    private void pushSingleTripApprovalTask(ScheduleTrip trip, String triggeredBy, String requesterUserId, String requesterRole) {
         try {
             Map<String, Object> payload = new HashMap<>();
             payload.put("targetEntityId", trip.getId());
@@ -777,8 +845,8 @@ public class ScheduleService {
 
             var requestSpec = loadBalancedRestClient.post()
                     .uri("http://approver-service/api/approver/tasks/submit")
-                    .header("X-User-Id", "schedule-service")
-                    .header("X-User-Role", "SADA");
+                    .header("X-User-Id", hasText(requesterUserId) ? requesterUserId : "schedule-service")
+                    .header("X-User-Role", hasText(requesterRole) ? requesterRole : "OC");
             if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
                 requestSpec.header("X-Gateway-Secret", internalServiceSecret);
             }
@@ -822,10 +890,14 @@ public class ScheduleService {
     }
 
     public ScheduleTrip proposeTrip(ProposeTripRequest request) {
-        return proposeTrip(request, "OC");
+        return proposeTrip(request, "OC", "OC");
     }
 
     public ScheduleTrip proposeTrip(ProposeTripRequest request, String callerRole) {
+        return proposeTrip(request, callerRole, "OC");
+    }
+
+    public ScheduleTrip proposeTrip(ProposeTripRequest request, String callerRole, String callerUserId) {
         scheduleLock.lock();
         try {
             trainAssignmentService.clearCache();
@@ -875,9 +947,29 @@ public class ScheduleService {
             String routeName = hasText(request.getRouteName()) ? request.getRouteName().trim() : ROUTE_A;
 
             List<ScheduleTrip> dayTrips = tripRepository.findByServiceDate(serviceDate);
+            String requestedTripCode = request.getTripCode().trim();
+            Optional<ScheduleTrip> existingProposal = dayTrips.stream()
+                    .filter(existing -> existing.getTripCode() != null
+                            && existing.getTripCode().equalsIgnoreCase(requestedTripCode))
+                    .findFirst();
+            if (existingProposal.isPresent()) {
+                ScheduleTrip existing = existingProposal.get();
+                boolean sameProposal = Objects.equals(existing.getRouteName(), routeName)
+                        && Objects.equals(existing.getStartMinutes(), startMinutes)
+                        && Objects.equals(existing.getEndMinutes(), endMinutes);
+                if (sameProposal) {
+                    log.info("Returning existing proposal {} for duplicate submission of trip code {} on {}.",
+                            existing.getId(), requestedTripCode, serviceDate);
+                    return existing;
+                }
+                throw new IllegalArgumentException(
+                        "Trip code " + requestedTripCode + " already exists for service date " + serviceDate
+                                + " with different trip details. Reconcile the existing proposal before resubmitting.");
+            }
+
             List<TrainAssetDto> candidatePool = buildVerifiedCandidatePool(serviceDate);
 
-            String id = "TR-" + serviceDate + "-" + request.getTripCode().trim() + "-" + UUID.randomUUID().toString().substring(0, 8);
+            String id = "TR-" + serviceDate + "-" + requestedTripCode + "-" + UUID.randomUUID().toString().substring(0, 8);
             ScheduleTrip trip = new ScheduleTrip();
             trip.setId(id);
             trip.setTripCode(request.getTripCode().trim());
@@ -911,7 +1003,7 @@ public class ScheduleService {
                 }
 
                 StringBuilder trainRejectReason = new StringBuilder();
-                if (!fleetClient.checkTrainAvailability(foundTrain.getId(), startTime, endTime)) {
+                if (!fleetClient.checkTrainAvailability(foundTrain.getId(), startTime, endTime, null, serviceDate)) {
                     throw new IllegalArgumentException("Cannot schedule trip: Fleet Service reports train " + targetTrainId + " is not operational or has active maintenance tickets.");
                 }
 
@@ -964,7 +1056,9 @@ public class ScheduleService {
 
             trip.setStatus(TripStatus.PROPOSED);
             ScheduleTrip saved = tripRepository.save(trip);
-            pushSingleTripApprovalTask(saved, hasText(request.getSource()) ? request.getSource() : (isSystemCaller ? "AI_FORECAST" : "OC"));
+            pushSingleTripApprovalTask(saved,
+                    hasText(request.getSource()) ? request.getSource() : (isSystemCaller ? "AI_FORECAST" : "OC"),
+                    callerUserId, isSystemCaller ? "SYSTEM" : "OC");
             return saved;
         } finally {
             trainAssignmentService.clearCache();
@@ -1011,7 +1105,7 @@ public class ScheduleService {
 
             if (trip.getAssignedTrainId() != null && !"Train Not Assigned".equalsIgnoreCase(trip.getAssignedTrainName())) {
 
-                boolean available = fleetClient.checkTrainAvailability(trip.getAssignedTrainId(), trip.getStartTime(), trip.getEndTime());
+                boolean available = fleetClient.checkTrainAvailability(trip.getAssignedTrainId(), trip.getStartTime(), trip.getEndTime(), trip.getId(), trip.getServiceDate());
                 if (!available) {
                     throw new IllegalArgumentException("Train " + trip.getAssignedTrainId() + " assigned to trip " + trip.getTripCode() + " is not operational or in maintenance.");
                 }
@@ -1043,6 +1137,9 @@ public class ScheduleService {
         try {
             List<ScheduleTrip> allTrips = tripRepository.findByServiceDate(serviceDate);
 
+            // Use one approval timestamp for the whole batch. A batch crossing
+            // a minute boundary must not classify otherwise-identical trips differently.
+            LocalDateTime approvalAt = TimeUtil.nowDateTime();
             List<ScheduleTrip> proposed = allTrips.stream()
                     .filter(t -> t.getStatus() == TripStatus.PROPOSED)
                     .collect(Collectors.toList());
@@ -1052,20 +1149,27 @@ public class ScheduleService {
             }
 
             List<ScheduleTrip> tripsToValidate = allTrips.stream()
-                    .filter(t -> t.getStatus() == TripStatus.PROPOSED
-                            || t.getStatus() == TripStatus.PLANNED
-                            || t.getStatus() == TripStatus.ACTIVE)
+                    .filter(t -> t.getStatus() == TripStatus.ACTIVE
+                            || ((t.getStatus() == TripStatus.PROPOSED || t.getStatus() == TripStatus.PLANNED)
+                            && !departureHasPassed(serviceDate, t.getStartMinutes(), approvalAt)))
                     .collect(Collectors.toList());
 
             validateFullSchedule(tripsToValidate);
 
-            proposed.forEach(t -> {
-                t.setStatus(TripStatus.PLANNED);
-                t.setChangedAt(Instant.now());
-                t.setChangedBy("APPROVER");
-            });
+            int approvedCount = 0;
+            for (ScheduleTrip trip : proposed) {
+                boolean missed = departureHasPassed(serviceDate, trip.getStartMinutes(), approvalAt);
+                trip.setStatus(missed ? TripStatus.MISSED : TripStatus.PLANNED);
+                trip.setChangedAt(Instant.now());
+                trip.setChangedBy("APPROVER");
+                if (missed) {
+                    trip.setChangeReason("Departure time had already passed when SADA approved the schedule.");
+                } else {
+                    approvedCount++;
+                }
+            }
             tripRepository.saveAll(proposed);
-            return proposed.size();
+            return approvedCount;
         } finally {
             scheduleLock.unlock();
         }
@@ -1074,6 +1178,8 @@ public class ScheduleService {
     public int rejectDaySchedule(String serviceDate) {
         scheduleLock.lock();
         try {
+            // All selected decisions in this request use the same SADA decision time.
+            LocalDateTime approvalAt = TimeUtil.nowDateTime();
             List<ScheduleTrip> proposed = tripRepository.findByServiceDate(serviceDate).stream()
                     .filter(t -> t.getStatus() == TripStatus.PROPOSED)
                     .collect(Collectors.toList());
@@ -1093,28 +1199,34 @@ public class ScheduleService {
     public Map<String, Integer> decideSelectedTrips(String serviceDate, List<String> approvedTripIds, List<String> rejectedTripIds, String callerRole, String reason) {
         scheduleLock.lock();
         try {
+            // Use one decision timestamp for every trip in this approval batch.
+            LocalDateTime approvalAt = TimeUtil.nowDateTime();
             List<ScheduleTrip> proposed = tripRepository.findByServiceDate(serviceDate).stream()
                     .filter(t -> t.getStatus() == TripStatus.PROPOSED)
                     .collect(Collectors.toList());
             if (proposed.isEmpty()) {
-                return Map.of("approved", 0, "rejected", 0);
+                return Map.of("approved", 0, "missed", 0, "rejected", 0);
             }
 
             Set<String> appSet = approvedTripIds != null ? new HashSet<>(approvedTripIds) : Set.of();
             Set<String> rejSet = rejectedTripIds != null ? new HashSet<>(rejectedTripIds) : Set.of();
 
             int approvedCount = 0;
+            int missedCount = 0;
             int rejectedCount = 0;
 
             List<ScheduleTrip> modified = new ArrayList<>();
             for (ScheduleTrip t : proposed) {
                 if (appSet.contains(t.getId())) {
-                    t.setStatus(TripStatus.PLANNED);
+                    boolean missed = departureHasPassed(serviceDate, t.getStartMinutes(), approvalAt);
+                    t.setStatus(missed ? TripStatus.MISSED : TripStatus.PLANNED);
                     t.setChangedAt(Instant.now());
                     t.setChangedBy(hasText(callerRole) ? callerRole.replace("ROLE_", "") : "APPROVER");
-                    t.setChangeReason(hasText(reason) ? reason : "Selected trip approved");
+                    t.setChangeReason(missed
+                            ? "Departure time had already passed when SADA approved the trip."
+                            : (hasText(reason) ? reason : "Selected trip approved"));
                     modified.add(t);
-                    approvedCount++;
+                    if (missed) missedCount++; else approvedCount++;
                 } else if (rejSet.contains(t.getId())) {
                     t.setStatus(TripStatus.REJECTED);
                     t.setChangedAt(Instant.now());
@@ -1129,7 +1241,7 @@ public class ScheduleService {
                 tripRepository.saveAll(modified);
             }
             log.info("Granular decision for {}: approved {}, rejected {}.", serviceDate, approvedCount, rejectedCount);
-            return Map.of("approved", approvedCount, "rejected", rejectedCount);
+            return Map.of("approved", approvedCount, "missed", missedCount, "rejected", rejectedCount);
         } finally {
             scheduleLock.unlock();
         }
@@ -1229,6 +1341,10 @@ public class ScheduleService {
     }
 
     public ScheduleTrip adjustTrip(String tripId, AdjustTripRequest request, String callerRole) {
+        return adjustTrip(tripId, request, callerRole, "OC");
+    }
+
+    public ScheduleTrip adjustTrip(String tripId, AdjustTripRequest request, String callerRole, String callerUserId) {
         scheduleLock.lock();
         try {
             ScheduleTrip trip = tripRepository.findById(tripId)
@@ -1301,7 +1417,7 @@ public class ScheduleService {
             final TrainAssetDto requestedTrain = foundTrain;
 
             StringBuilder trainRejectReason = new StringBuilder();
-            boolean available = fleetClient.checkTrainAvailability(requestedTrain.getId(), tempTrip.getStartTime(), tempTrip.getEndTime());
+            boolean available = fleetClient.checkTrainAvailability(requestedTrain.getId(), tempTrip.getStartTime(), tempTrip.getEndTime(), trip.getId(), tempTrip.getServiceDate());
             if (!available) {
                 throw new IllegalArgumentException("Cannot modify schedule: Fleet Service reports train " + targetTrainId + " is not operational or has active maintenance tickets.");
             }
@@ -1328,6 +1444,47 @@ public class ScheduleService {
 
             assignedTrain = requestedTrain;
             assignmentReason.append("Assigned train ").append(requestedTrain.getTrainNumber()).append(" is safe.");
+
+            if (trip.getStatus() == TripStatus.PLANNED) {
+                if ("PENDING".equalsIgnoreCase(trip.getPendingModificationStatus())) {
+                    throw new IllegalStateException("A modification for this trip is already awaiting SADA approval.");
+                }
+                String targetTrainName = assignedTrain.getTrainNumber() != null
+                        ? assignedTrain.getTrainNumber() : assignedTrain.getId();
+                boolean routeA = targetRoute.contains("Aluva to Thrippunithura");
+                trip.setPendingModificationStatus("PENDING");
+                trip.setPendingRouteName(targetRoute);
+                trip.setPendingAssignedTrainId(assignedTrain.getId());
+                trip.setPendingAssignedTrainName(targetTrainName);
+                trip.setPendingStartTime(tempTrip.getStartTime());
+                trip.setPendingEndTime(tempTrip.getEndTime());
+                trip.setPendingStartMinutes(targetStartM);
+                trip.setPendingEndMinutes(targetEndM);
+                trip.setPendingAssignmentReason(assignmentReason.toString());
+                trip.setPendingChangeReason(hasText(request.getReason())
+                        ? request.getReason().trim() : "Schedule modification requested by OC");
+                trip.setPendingChangedBy(callerRole != null ? callerRole.replace("ROLE_", "") : "OC");
+                trip.setPendingChangedAt(Instant.now());
+                trip.setPendingTrackId(routeA ? "T1" : "T2");
+                trip.setPendingSectionIds(routeA
+                        ? "ALU_EDP_UP,EDP_JLN_UP,JLN_MGR_UP,MGR_TPT_UP"
+                        : "TPT_MGR_DN,MGR_JLN_DN,JLN_EDP_DN,EDP_ALU_DN");
+                trip.setPendingPlatformId(routeA
+                        ? "ALU_P" + ((dayTrips.size() % 2) + 1)
+                        : "TPT_P" + ((dayTrips.size() % 3) + 1));
+                trip.setPendingOccupancyStart(targetStartM);
+                trip.setPendingOccupancyEnd(targetEndM);
+                ScheduleTrip saved = tripRepository.save(trip);
+                try {
+                    pushModificationApprovalTask(saved, callerUserId);
+                } catch (Exception ex) {
+                    clearPendingModification(saved);
+                    tripRepository.save(saved);
+                    throw new IllegalStateException(
+                            "Could not submit the modification to SADA. The active schedule was left unchanged.", ex);
+                }
+                return saved;
+            }
 
             if (assignedTrain != null) {
                 trip.setAssignedTrainId(assignedTrain.getId());
@@ -1364,6 +1521,104 @@ public class ScheduleService {
         }
     }
 
+    private void pushModificationApprovalTask(ScheduleTrip trip, String requesterUserId) {
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("operation", "MODIFICATION");
+        metadata.put("requestedRouteName", trip.getPendingRouteName());
+        metadata.put("requestedAssignedTrainId", trip.getPendingAssignedTrainId());
+        metadata.put("requestedStartTime", trip.getPendingStartTime());
+        metadata.put("requestedEndTime", trip.getPendingEndTime());
+
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("targetEntityId", trip.getId());
+        payload.put("requestType", "SCHEDULE_PROPOSAL");
+        payload.put("title", "Schedule Modification — " + trip.getTripCode() + " (" + trip.getServiceDate() + ")");
+        payload.put("description", "OC requested a change to " + trip.getTripCode()
+                + ". Current: " + trip.getRouteName() + " (" + trip.getStartTime() + " – " + trip.getEndTime()
+                + "), train " + trip.getAssignedTrainId() + ". Requested: " + trip.getPendingRouteName()
+                + " (" + trip.getPendingStartTime() + " – " + trip.getPendingEndTime()
+                + "), train " + trip.getPendingAssignedTrainId() + ". Reason: " + trip.getPendingChangeReason());
+        payload.put("priority", "HIGH");
+        payload.put("requestedBy", hasText(requesterUserId) ? requesterUserId : "OC");
+        payload.put("metadata", metadata);
+
+        var requestSpec = loadBalancedRestClient.post()
+                .uri("http://approver-service/api/approver/tasks/submit")
+                .header("X-User-Id", hasText(requesterUserId) ? requesterUserId : "schedule-service")
+                .header("X-User-Role", "OC");
+        if (internalServiceSecret != null && !internalServiceSecret.isBlank()) {
+            requestSpec.header("X-Gateway-Secret", internalServiceSecret);
+        }
+        requestSpec.body(payload).retrieve().toBodilessEntity();
+    }
+
+    public ScheduleTrip applyModificationDecision(String tripId, String decision, String comments) {
+        scheduleLock.lock();
+        try {
+            ScheduleTrip trip = tripRepository.findById(tripId)
+                    .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
+            String result = decision == null ? "" : decision.trim().toUpperCase(Locale.ROOT);
+            if (!Set.of("APPROVED", "REJECTED", "CHANGES_REQUESTED").contains(result)) {
+                throw new IllegalArgumentException("Unsupported modification decision: " + decision);
+            }
+            if (!hasText(trip.getPendingModificationStatus())) {
+                return trip;
+            }
+            if ("APPROVED".equals(result)) {
+                trip.setRouteName(trip.getPendingRouteName());
+                trip.setAssignedTrainId(trip.getPendingAssignedTrainId());
+                trip.setAssignedTrainName(trip.getPendingAssignedTrainName());
+                trip.setStartTime(trip.getPendingStartTime());
+                trip.setEndTime(trip.getPendingEndTime());
+                trip.setStartMinutes(trip.getPendingStartMinutes());
+                trip.setEndMinutes(trip.getPendingEndMinutes());
+                trip.setAssignmentStatus("ASSIGNED");
+                trip.setAssignmentReason(trip.getPendingAssignmentReason());
+                trip.setTrackId(trip.getPendingTrackId());
+                trip.setSectionIds(trip.getPendingSectionIds());
+                trip.setPlatformId(trip.getPendingPlatformId());
+                trip.setOccupancyStart(trip.getPendingOccupancyStart());
+                trip.setOccupancyEnd(trip.getPendingOccupancyEnd());
+                trip.setChangedBy(trip.getPendingChangedBy());
+                trip.setChangedAt(trip.getPendingChangedAt());
+                trip.setChangeReason(trip.getPendingChangeReason());
+                clearPendingModification(trip);
+            } else if ("REJECTED".equals(result)) {
+                clearPendingModification(trip);
+                trip.setChangeReason("SADA rejected requested modification"
+                        + (hasText(comments) ? ": " + comments.trim() : ""));
+            } else {
+                trip.setPendingModificationStatus("CHANGES_REQUESTED");
+                if (hasText(comments)) {
+                    trip.setPendingChangeReason(comments.trim());
+                }
+            }
+            return tripRepository.save(trip);
+        } finally {
+            scheduleLock.unlock();
+        }
+    }
+
+    private void clearPendingModification(ScheduleTrip trip) {
+        trip.setPendingModificationStatus(null);
+        trip.setPendingRouteName(null);
+        trip.setPendingAssignedTrainId(null);
+        trip.setPendingAssignedTrainName(null);
+        trip.setPendingStartTime(null);
+        trip.setPendingEndTime(null);
+        trip.setPendingStartMinutes(null);
+        trip.setPendingEndMinutes(null);
+        trip.setPendingAssignmentReason(null);
+        trip.setPendingChangeReason(null);
+        trip.setPendingChangedBy(null);
+        trip.setPendingChangedAt(null);
+        trip.setPendingTrackId(null);
+        trip.setPendingSectionIds(null);
+        trip.setPendingPlatformId(null);
+        trip.setPendingOccupancyStart(null);
+        trip.setPendingOccupancyEnd(null);
+    }
+
     private List<TrainAssetDto> buildVerifiedCandidatePool(String serviceDate) {
         List<TrainAssetDto> rawFleet = fleetClient.getAvailableTrains();
         if (rawFleet == null || rawFleet.isEmpty()) {
@@ -1376,14 +1631,20 @@ public class ScheduleService {
             throw new DependentServiceUnavailableException(
                     "Maintenance service is unavailable; cannot verify train maintenance status for " + serviceDate + ".");
         }
-        Set<String> blockedForServiceDate = maintResult.getActiveTrainIds();
+        Set<String> blockedForServiceDate = maintResult.getActiveTrainIds() == null
+                ? Collections.emptySet()
+                : maintResult.getActiveTrainIds().stream()
+                        .filter(Objects::nonNull)
+                        .map(id -> id.trim().toUpperCase(Locale.ROOT))
+                        .collect(Collectors.toSet());
 
         List<TrainAssetDto> candidatePool = (rawFleet != null ? rawFleet : new ArrayList<TrainAssetDto>()).stream()
-                .filter(tr -> tr != null && tr.getId() != null)
-                .filter(tr -> !"IN_MAINTENANCE".equalsIgnoreCase(tr.getStatus()))
+                .filter(tr -> tr != null && tr.getId() != null && !tr.getId().isBlank())
+                .filter(tr -> "IN_SERVICE".equalsIgnoreCase(tr.getStatus())
+                        || "STANDBY".equalsIgnoreCase(tr.getStatus()))
                 .filter(tr -> {
-                    String tid = tr.getId().trim().toUpperCase();
-                    String tnum = tr.getTrainNumber() != null ? tr.getTrainNumber().trim().toUpperCase() : "";
+                    String tid = tr.getId().trim().toUpperCase(Locale.ROOT);
+                    String tnum = tr.getTrainNumber() != null ? tr.getTrainNumber().trim().toUpperCase(Locale.ROOT) : "";
                     boolean isBlocked = blockedForServiceDate.contains(tid) || blockedForServiceDate.contains(tnum);
                     if (isBlocked) {
                         log.info("Train {} excluded from candidate pool for date {} because of scheduled/active maintenance.",
@@ -1419,7 +1680,7 @@ public class ScheduleService {
     }
 
     private static final Map<TripStatus, Set<TripStatus>> ALLOWED_STATUS_TRANSITIONS = Map.of(
-            TripStatus.PROPOSED, Set.of(TripStatus.PLANNED, TripStatus.REJECTED, TripStatus.CANCELLED),
+            TripStatus.PROPOSED, Set.of(TripStatus.PLANNED, TripStatus.REJECTED, TripStatus.CANCELLED, TripStatus.MISSED),
             TripStatus.PLANNED, Set.of(TripStatus.ACTIVE, TripStatus.DELAYED, TripStatus.CANCELLED, TripStatus.MISSED, TripStatus.AWAITING_REPLACEMENT),
             TripStatus.ACTIVE, Set.of(TripStatus.COMPLETED, TripStatus.DELAYED, TripStatus.CANCELLED),
             TripStatus.DELAYED, Set.of(TripStatus.ACTIVE, TripStatus.COMPLETED, TripStatus.CANCELLED, TripStatus.MISSED),
@@ -1450,10 +1711,70 @@ public class ScheduleService {
             throw new IllegalArgumentException("Disallowed status transition: cannot move trip from " + currentStatus + " to " + newStatus);
         }
 
-        String role = (callerRole != null) ? callerRole.trim().toUpperCase(Locale.ENGLISH).replace("ROLE_", "") : "OC";
+        String role = (callerRole != null && !callerRole.isBlank())
+                ? callerRole.trim().toUpperCase(Locale.ENGLISH).replace("ROLE_", "")
+                : "";
+        if (!"OC".equals(role) && !"SADA".equals(role) && !"SYSTEM".equals(role)) {
+            throw new IllegalStateException("Unauthorized role for trip status update: " + (role.isEmpty() ? "NONE" : role));
+        }
+
+        if ((newStatus == TripStatus.ACTIVE || newStatus == TripStatus.COMPLETED)
+                && !"OC".equals(role) && !"SYSTEM".equals(role)) {
+            throw new IllegalStateException("Only OC or SYSTEM can explicitly dispatch or confirm completion of a trip.");
+        }
         if (currentStatus == TripStatus.PROPOSED && (newStatus == TripStatus.PLANNED || newStatus == TripStatus.REJECTED)) {
             if (!"SADA".equals(role) && !"SYSTEM".equals(role)) {
                 throw new IllegalStateException("Only SADA or SYSTEM callers can transition a trip from PROPOSED to " + newStatus + ". Current caller role: " + role);
+            }
+        }
+        if ((currentStatus == TripStatus.PLANNED || currentStatus == TripStatus.ACTIVE
+                || currentStatus == TripStatus.DELAYED || currentStatus == TripStatus.AWAITING_REPLACEMENT)
+                && (newStatus == TripStatus.DELAYED || newStatus == TripStatus.CANCELLED || newStatus == TripStatus.DISRUPTED)) {
+            if (!"OC".equals(role) && !"SYSTEM".equals(role)) {
+                throw new IllegalStateException("Only OC or SYSTEM can update operational trip status to " + newStatus);
+            }
+        }
+
+        LocalDateTime decisionAt = TimeUtil.nowDateTime();
+        if (currentStatus == TripStatus.PROPOSED && newStatus == TripStatus.PLANNED
+                && departureHasPassed(trip.getServiceDate(), trip.getStartMinutes(), decisionAt)) {
+            newStatus = TripStatus.MISSED;
+            trip.setChangeReason("Departure time had already passed when SADA approved the trip.");
+        }
+
+        if (newStatus == TripStatus.ACTIVE) {
+            String trainId = trip.getAssignedTrainId();
+            if (!hasText(trainId) || "Train Not Assigned".equalsIgnoreCase(trainId)) {
+                throw new IllegalStateException("Cannot dispatch trip " + trip.getTripCode() + " without an assigned train.");
+            }
+            if (maintenanceClient.hasOpenTicket(trainId, trip.getAssignedTrainName(), trip.getServiceDate())) {
+                throw new IllegalStateException("Cannot dispatch train " + trainId + ": active maintenance ticket or maintenance-service unavailable.");
+            }
+            boolean available = fleetClient.checkTrainAvailability(
+                    trainId, trip.getStartTime(), trip.getEndTime(), trip.getId(), trip.getServiceDate());
+            if (!available) {
+                throw new IllegalStateException("Cannot dispatch train " + trainId + ": train is unavailable for this window.");
+            }
+            boolean fleetUpdated = fleetClient.updateTrainStatus(trainId, "IN_SERVICE");
+            if (!fleetUpdated) {
+                throw new DependentServiceUnavailableException(
+                        "Dispatch aborted: fleet-service failed to mark train " + trainId + " IN_SERVICE.");
+            }
+            fleetClient.assignTrainDuty(trainId, trip.getTripCode(), trip.getRouteName());
+            if (!hasText(trip.getChangeReason())) {
+                trip.setChangeReason("Dispatched by " + role);
+            }
+        } else if (newStatus == TripStatus.COMPLETED) {
+            String trainId = trip.getAssignedTrainId();
+            if (hasText(trainId) && !"Train Not Assigned".equalsIgnoreCase(trainId)) {
+                boolean fleetUpdated = fleetClient.updateTrainStatus(trainId, "STANDBY");
+                if (!fleetUpdated) {
+                    throw new DependentServiceUnavailableException(
+                            "Completion confirmation aborted: fleet-service failed to return train " + trainId + " to STANDBY.");
+                }
+            }
+            if (!hasText(trip.getChangeReason())) {
+                trip.setChangeReason("Completion confirmed by " + role);
             }
         }
 
@@ -1461,6 +1782,14 @@ public class ScheduleService {
         trip.setChangedBy(role);
         trip.setChangedAt(Instant.now());
         return tripRepository.save(trip);
+    }
+
+    private boolean departureHasPassed(String serviceDate, int startMinutes, LocalDateTime decisionAt) {
+        LocalDate tripDate = LocalDate.parse(serviceDate);
+        LocalDate decisionDate = decisionAt.toLocalDate();
+        int decisionMinute = decisionAt.getHour() * 60 + decisionAt.getMinute();
+        return tripDate.isBefore(decisionDate)
+                || (tripDate.equals(decisionDate) && startMinutes <= decisionMinute);
     }
 
     private static boolean hasText(String s) {

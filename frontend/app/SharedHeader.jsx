@@ -123,15 +123,16 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
             });
             if (!res.ok) return;
             const data = await res.json();
-            setActiveAlertCount(typeof data.totalActive === "number" ? data.totalActive : null);
+            setActiveAlertCount(typeof data.unreadCount === "number" ? data.unreadCount : (typeof data.totalActive === "number" ? data.totalActive : null));
         } catch {}
     }, [isSignedIn]);
 
     useEffect(() => {
+        if (!isSignedIn) return;
         refreshAlertCount();
         const interval = setInterval(refreshAlertCount, 20000);
         return () => clearInterval(interval);
-    }, [refreshAlertCount]);
+    }, [refreshAlertCount, isSignedIn]);
 
     useEffect(() => {
         function openDrawer() { setAlertsOpen(true); }
@@ -215,7 +216,7 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
     );
 
     const NotificationBell = () => (
-        <button onClick={() => setAlertsOpen(o => !o)} title="Alerts" style={{
+        <button onClick={() => setAlertsOpen(o => !o)} title="Notifications" style={{
             position: "relative", width: 34, height: 34, borderRadius: 9,
             display: "flex", alignItems: "center", justifyContent: "center",
             border: "1.5px solid rgba(15,23,42,0.10)", background: "#fff", cursor: "pointer",
@@ -235,13 +236,11 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
         </button>
     );
 
-    const isRoleAdmin = String(userRole || "").toUpperCase().includes("ADMIN");
-
     const AuthArea = () => (
         <div className="flex items-center gap-2 shrink-0">
             {isSignedIn ? (
                 <>
-                    {!isRoleAdmin && <NotificationBell />}
+                    <NotificationBell />
                     <AvatarChip />
                     <button onClick={onLogOut} style={{
                         display: "flex", alignItems: "center", gap: 5,
@@ -324,7 +323,7 @@ export default function SharedHeader({ activePage, isSignedIn, onNavigate, onLog
                                 <AuthArea />
                             </div>
 
-                            {isSignedIn && !isRoleAdmin && (
+                            {isSignedIn && (
                                 <div className="lg:hidden ml-auto">
                                     <NotificationBell />
                                 </div>

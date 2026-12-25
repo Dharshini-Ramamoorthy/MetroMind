@@ -1,15 +1,34 @@
 name: MetroMind CI
 
+concurrency:
+  group: metromind-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EMAIL_OUTBOX_ENCRYPTION_KEY: ci-only-email-outbox-key-not-for-production
+  GATEWAY_INTERNAL_SECRET: ci-only-gateway-secret
+  JWT_SECRET: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+  EUREKA_USER: ci-user
+  EUREKA_PASSWORD: ci-password
+  ADMIN_PASSWORD: ci-only-admin-password
+  SPRING_DATA_MONGODB_URI: mongodb://localhost:27017/metromind_ci
+
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'fix/**' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   java-services:
     name: Build & Test Java Services
     runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
     strategy:
       fail-fast: false
       matrix:
@@ -42,7 +61,7 @@ jobs:
         # --no-transfer-progress: suppress download progress spam
         # Surefire argLine for Mockito inline mocking on JDK 17+ is configured
         # in service pom.xml <maven-surefire-plugin> where needed.
-        run: ./mvnw -B --no-transfer-progress test || ./mvnw -B --no-transfer-progress test
+        run: ./mvnw -B --no-transfer-progress clean verify
 
   alert-service:
     name: Build & Test Alert Service (MongoDB)
@@ -73,7 +92,7 @@ jobs:
 
       - name: Build and test alert-service
         working-directory: alert-service
-        run: ./mvnw -B --no-transfer-progress test || ./mvnw -B --no-transfer-progress test
+        run: ./mvnw -B --no-transfer-progress clean verify
 
   forecast-service:
     name: Test Python Forecast Service

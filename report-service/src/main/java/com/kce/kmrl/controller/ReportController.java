@@ -47,7 +47,7 @@ public class ReportController {
         return ResponseEntity.ok(reportService.getReportById(id));
     }
 
-    @PreAuthorize("hasAnyRole('OC','SADA')")
+    @PreAuthorize("hasAnyRole('OC','SADA','MDS')")
     @PostMapping("/generate")
     public ResponseEntity<ReportResponse> generateLiveReport(@Valid @RequestBody GenerateReportRequest request) {
         ReportResponse created = reportService.generateLiveReport(request);

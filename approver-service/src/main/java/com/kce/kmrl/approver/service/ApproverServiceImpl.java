@@ -24,6 +24,10 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.web.client.RestClient;
 
 import java.time.LocalDateTime;
@@ -45,32 +49,25 @@ public class ApproverServiceImpl implements ApproverService {
     private static final String SYSTEM_USER_ID = "approver-service";
     private static final String SYSTEM_USER_ROLE = "SYSTEM";
 
-    @Value("${user.internal-secret:local-dev-internal-secret-change-me}")
+    @Value("${user.internal-secret}")
     private String userServiceInternalSecret;
-
-    public ApproverServiceImpl(
-            ApprovalTaskRepository taskRepository,
-            ApprovalHistoryRepository historyRepository,
-            @LoadBalanced RestClient.Builder restClientBuilder,
-            @Value("${approver.security.gateway-secret:local-dev-secret-change-me}") String gatewaySecret) {
-        this(taskRepository, historyRepository, restClientBuilder, gatewaySecret, null);
-    }
 
     @Autowired
     public ApproverServiceImpl(
             ApprovalTaskRepository taskRepository,
             ApprovalHistoryRepository historyRepository,
             @LoadBalanced RestClient.Builder restClientBuilder,
-            @Value("${approver.security.gateway-secret:local-dev-secret-change-me}") String gatewaySecret,
+            @Value("${approver.security.gateway-secret}") String gatewaySecret,
             MongoTemplate mongoTemplate) {
+        if (gatewaySecret == null || gatewaySecret.isBlank()) {
+            throw new IllegalStateException("approver.security.gateway-secret must be configured.");
+        }
         this.taskRepository = taskRepository;
         this.historyRepository = historyRepository;
         this.mongoTemplate = mongoTemplate;
-        RestClient.Builder builder = restClientBuilder;
-        if (gatewaySecret != null && !gatewaySecret.isBlank()) {
-            builder = builder.defaultHeader("X-Gateway-Secret", gatewaySecret);
-        }
-        this.loadBalancedRestClient = builder.build();
+        this.loadBalancedRestClient = restClientBuilder
+                .defaultHeader("X-Gateway-Secret", gatewaySecret)
+                .build();
     }
 
     private String normalizeRole(String role) {
@@ -98,20 +95,11 @@ public class ApproverServiceImpl implements ApproverService {
             task.setIdempotencyKey(resolvedKey);
         }
 
-        // Preserve historical tasks; supersede only still-PENDING tasks for the same target/type.
-        if (task.getTargetEntityId() != null && !task.getTargetEntityId().isBlank()) {
-            List<ApprovalTask> existingPending = taskRepository.findByTargetEntityIdAndRequestTypeAndStatus(
-                    task.getTargetEntityId(), task.getRequestType(), ApprovalStatus.PENDING);
-            if (existingPending != null && !existingPending.isEmpty()) {
-                LocalDateTime now = LocalDateTime.now(KOLKATA);
-                for (ApprovalTask pendingTask : existingPending) {
-                    pendingTask.setStatus(ApprovalStatus.CANCELLED);
-                    pendingTask.setCallbackStatus(CallbackStatus.NOT_REQUIRED);
-                    pendingTask.setUpdatedAt(now);
-                }
-                taskRepository.saveAll(existingPending);
-            }
-        }
+        // Load older pending tasks now, but do not cancel them until the replacement is safely saved.
+        List<ApprovalTask> existingPending = task.getTargetEntityId() != null && !task.getTargetEntityId().isBlank()
+                ? taskRepository.findByTargetEntityIdAndRequestTypeAndStatus(
+                        task.getTargetEntityId(), task.getRequestType(), ApprovalStatus.PENDING)
+                : Collections.emptyList();
 
         LocalDateTime now = LocalDateTime.now(KOLKATA);
         task.setStatus(ApprovalStatus.PENDING);
@@ -122,6 +110,18 @@ public class ApproverServiceImpl implements ApproverService {
 
         try {
             ApprovalTask saved = taskRepository.save(task);
+            if (existingPending != null && !existingPending.isEmpty()) {
+                for (ApprovalTask pendingTask : existingPending) {
+                    pendingTask.setStatus(ApprovalStatus.CANCELLED);
+                    pendingTask.setCallbackStatus(CallbackStatus.NOT_REQUIRED);
+                    pendingTask.setUpdatedAt(LocalDateTime.now(KOLKATA));
+                }
+                taskRepository.saveAll(existingPending);
+            }
+            sendNotification("approval-submitted:" + saved.getId(), "APPROVAL_REQUESTED",
+                    "Approval required: " + safeText(saved.getTitle(), "New approval request"),
+                    safeText(saved.getDescription(), saved.getTitle()), null,
+                    saved.getAssignedApproverRole(), saved.getId());
             return mapToDTO(saved);
         } catch (DuplicateKeyException e) {
             if (resolvedKey != null) {
@@ -221,13 +221,94 @@ public class ApproverServiceImpl implements ApproverService {
         history.setDecision(newStatus);
         history.setComments(decision.getComments());
         history.setTimestamp(now);
-        historyRepository.save(history);
+        try {
+            historyRepository.save(history);
+        } catch (RuntimeException historyFailure) {
+            // Do not leave a decision visible without its audit-history record.
+            // Revert only if this request still owns the exact claimed state.
+            try {
+                if (mongoTemplate != null) {
+                    Query claimedState = Query.query(Criteria.where("_id").is(taskId)
+                            .and("status").is(newStatus)
+                            .and("updatedAt").is(now));
+                    Update rollback = new Update()
+                            .set("status", ApprovalStatus.PENDING)
+                            .set("callbackStatus", CallbackStatus.PENDING)
+                            .set("callbackError", null)
+                            .set("updatedAt", LocalDateTime.now(KOLKATA));
+                    mongoTemplate.updateFirst(claimedState, rollback, ApprovalTask.class);
+                } else {
+                    synchronized (taskId.intern()) {
+                        ApprovalTask current = taskRepository.findById(taskId).orElse(null);
+                        if (current != null && current.getStatus() == newStatus
+                                && Objects.equals(current.getUpdatedAt(), now)) {
+                            current.setStatus(ApprovalStatus.PENDING);
+                            current.setCallbackStatus(CallbackStatus.PENDING);
+                            current.setCallbackError(null);
+                            current.setUpdatedAt(LocalDateTime.now(KOLKATA));
+                            taskRepository.save(current);
+                        }
+                    }
+                }
+            } catch (RuntimeException rollbackFailure) {
+                historyFailure.addSuppressed(rollbackFailure);
+                log.error("Failed to roll back approval decision after history persistence failure for task {}.",
+                        taskId, rollbackFailure);
+            }
+            throw new IllegalStateException(
+                    "Approval decision could not be recorded in history; the decision was not completed.", historyFailure);
+        }
+
+        String decisionTitle = switch (newStatus) {
+            case APPROVED -> "Request approved: ";
+            case REJECTED -> "Request rejected: ";
+            case CHANGES_REQUESTED -> "Changes requested for: ";
+            default -> "Approval updated: ";
+        };
+        sendNotification("approval-decision:" + taskId + ":" + newStatus,
+                "APPROVAL_" + newStatus.name(),
+                decisionTitle + safeText(claimed.getTitle(), taskId),
+                safeText(decision.getComments(), "Your approval request has been updated."),
+                claimed.getRequestedBy(), null, taskId);
 
         if (!hasCallback) {
             return mapToDTO(claimed);
         }
 
         return executeAndRecordCallback(claimed, newStatus, decision.getComments());
+    }
+
+    private void sendNotification(String eventId, String eventType, String title, String message,
+                                  String recipientUserId, String recipientRole, String referenceId) {
+        if ((recipientUserId == null || recipientUserId.isBlank())
+                && (recipientRole == null || recipientRole.isBlank())) {
+            log.warn("Skipping notification {} because no recipient was available.", eventId);
+            return;
+        }
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("eventId", eventId);
+        payload.put("eventType", eventType);
+        payload.put("title", title);
+        payload.put("message", message);
+        payload.put("recipientUserId", recipientUserId);
+        payload.put("recipientRole", recipientRole);
+        payload.put("referenceId", referenceId);
+        try {
+            loadBalancedRestClient.post()
+                    .uri("http://alert-service/api/v1/alerts/events")
+                    .header("X-User-Id", "approver-service")
+                    .header("X-User-Role", "SYSTEM")
+                    .body(payload)
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RuntimeException notificationFailure) {
+            log.warn("Could not deliver notification event {} to Alert Service: {}",
+                    eventId, notificationFailure.getMessage());
+        }
+    }
+
+    private String safeText(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value;
     }
 
     @Override
@@ -252,9 +333,10 @@ public class ApproverServiceImpl implements ApproverService {
 
         String latestComments = historyRepository.findByTaskId(taskId).stream()
                 .filter(h -> h.getDecision() == claimed.getStatus())
+                .max(Comparator.comparing(
+                        ApprovalHistory::getTimestamp,
+                        Comparator.nullsFirst(Comparator.naturalOrder())))
                 .map(ApprovalHistory::getComments)
-                .filter(Objects::nonNull)
-                .findFirst()
                 .orElse("");
 
         return executeAndRecordCallback(claimed, claimed.getStatus(), latestComments);
@@ -307,6 +389,7 @@ public class ApproverServiceImpl implements ApproverService {
     }
 
     private ApprovalTaskDTO executeAndRecordCallback(ApprovalTask task, ApprovalStatus decisionStatus, String comments) {
+        LocalDateTime claimedAt = task.getUpdatedAt();
         LocalDateTime attemptTime = LocalDateTime.now(KOLKATA);
         try {
             if (decisionStatus == ApprovalStatus.APPROVED) {
@@ -314,18 +397,52 @@ public class ApproverServiceImpl implements ApproverService {
             } else {
                 executeRejectionOrChangesCallback(task, decisionStatus, comments);
             }
-            task.setCallbackStatus(CallbackStatus.SUCCEEDED);
-            task.setCallbackError(null);
-            task.setCallbackAttemptedAt(attemptTime);
-            task.setUpdatedAt(attemptTime);
-            return mapToDTO(taskRepository.save(task));
+            return mapToDTO(recordCallbackResult(task, claimedAt, CallbackStatus.SUCCEEDED, null, attemptTime));
         } catch (Exception e) {
             log.error("Downstream callback FAILED for task {} (decision={}): {}", task.getId(), decisionStatus, e.getMessage(), e);
-            task.setCallbackStatus(CallbackStatus.FAILED);
-            task.setCallbackError(e.getMessage());
-            task.setCallbackAttemptedAt(attemptTime);
-            task.setUpdatedAt(attemptTime);
-            return mapToDTO(taskRepository.save(task));
+            return mapToDTO(recordCallbackResult(task, claimedAt, CallbackStatus.FAILED, e.getMessage(), attemptTime));
+        }
+    }
+
+    private ApprovalTask recordCallbackResult(ApprovalTask task, LocalDateTime claimedAt,
+                                              CallbackStatus status, String error, LocalDateTime attemptedAt) {
+        if (mongoTemplate == null) {
+            task.setCallbackStatus(status);
+            task.setCallbackError(error);
+            task.setCallbackAttemptedAt(attemptedAt);
+            task.setUpdatedAt(attemptedAt);
+            return taskRepository.save(task);
+        }
+        Query claimedState = Query.query(Criteria.where("_id").is(task.getId())
+                .and("callbackStatus").is(CallbackStatus.PROCESSING)
+                .and("updatedAt").is(claimedAt));
+        Update update = new Update()
+                .set("callbackStatus", status)
+                .set("callbackError", error)
+                .set("callbackAttemptedAt", attemptedAt)
+                .set("updatedAt", attemptedAt);
+        long updated = mongoTemplate.updateFirst(claimedState, update, ApprovalTask.class).getMatchedCount();
+        if (updated == 0) {
+            log.warn("Callback result for task {} was not written because its processing claim is no longer current.",
+                    task.getId());
+        }
+        return taskRepository.findById(task.getId()).orElse(task);
+    }
+
+    @Scheduled(fixedDelayString = "${approver.callback.recovery-interval-ms:60000}")
+    public void recoverStaleCallbacks() {
+        LocalDateTime now = LocalDateTime.now(KOLKATA);
+        LocalDateTime staleBefore = now.minusMinutes(10);
+        Query staleProcessing = Query.query(Criteria.where("callbackStatus").is(CallbackStatus.PROCESSING)
+                .and("updatedAt").lt(staleBefore));
+        Update markFailed = new Update()
+                .set("callbackStatus", CallbackStatus.FAILED)
+                .set("callbackError", "Callback worker did not complete; manual retry is available.")
+                .set("callbackAttemptedAt", now)
+                .set("updatedAt", now);
+        long recovered = mongoTemplate.updateMulti(staleProcessing, markFailed, ApprovalTask.class).getModifiedCount();
+        if (recovered > 0) {
+            log.warn("Marked {} stale approval callback(s) as FAILED so they can be retried.", recovered);
         }
     }
 
@@ -348,8 +465,24 @@ public class ApproverServiceImpl implements ApproverService {
         return true;
     }
 
+    private boolean isModificationTask(ApprovalTask task) {
+        return task.getMetadata() != null
+                && "MODIFICATION".equalsIgnoreCase(String.valueOf(task.getMetadata().get("operation")));
+    }
+
     private void executeApprovalCallback(ApprovalTask task) {
-        if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL && task.getTargetEntityId() != null) {
+        if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL
+                && task.getTargetEntityId() != null && isModificationTask(task)) {
+            Map<String, String> body = Map.of("status", "APPROVED", "comments", "Approved by SADA");
+            loadBalancedRestClient.post()
+                    .uri("http://schedule-service/api/v1/schedule/trips/" + task.getTargetEntityId() + "/modification-decision")
+                    .header("X-User-Id", SYSTEM_USER_ID)
+                    .header("X-User-Role", SYSTEM_USER_ROLE)
+                    .body(body)
+                    .retrieve()
+                    .toBodilessEntity();
+            log.info("Approved pending schedule modification for trip {}", task.getTargetEntityId());
+        } else if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL && task.getTargetEntityId() != null) {
             if (task.getTargetEntityId().matches("\\d{4}-\\d{2}-\\d{2}")) {
                 loadBalancedRestClient.post()
                         .uri("http://schedule-service/api/v1/schedule/approve-day/" + task.getTargetEntityId())
@@ -418,7 +551,18 @@ public class ApproverServiceImpl implements ApproverService {
         String note = (status == ApprovalStatus.CHANGES_REQUESTED ? "[CHANGES_REQUESTED] " : "[REJECTED] ")
                 + (comments != null ? comments : "");
 
-        if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL && task.getTargetEntityId() != null) {
+        if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL
+                && task.getTargetEntityId() != null && isModificationTask(task)) {
+            Map<String, String> body = Map.of("status", status.name(), "comments", comments != null ? comments : "");
+            loadBalancedRestClient.post()
+                    .uri("http://schedule-service/api/v1/schedule/trips/" + task.getTargetEntityId() + "/modification-decision")
+                    .header("X-User-Id", SYSTEM_USER_ID)
+                    .header("X-User-Role", SYSTEM_USER_ROLE)
+                    .body(body)
+                    .retrieve()
+                    .toBodilessEntity();
+            log.info("Applied {} decision to pending schedule modification for trip {}", status, task.getTargetEntityId());
+        } else if (task.getRequestType() == RequestType.SCHEDULE_PROPOSAL && task.getTargetEntityId() != null) {
             if (task.getTargetEntityId().matches("\\d{4}-\\d{2}-\\d{2}")) {
                 if (status == ApprovalStatus.REJECTED) {
                     loadBalancedRestClient.post()
@@ -498,7 +642,8 @@ public class ApproverServiceImpl implements ApproverService {
     @Override
     public List<ApprovalHistoryDTO> getApprovalHistory(String approverRole, String approverUser) {
         String role = normalizeRole(approverRole);
-        List<ApprovalHistory> allHistory = historyRepository.findAll();
+        List<ApprovalHistory> allHistory = historyRepository.findAllByOrderByTimestampDesc(
+                PageRequest.of(0, 500, Sort.by(Sort.Direction.DESC, "timestamp"))).getContent();
         Map<String, ApprovalTask> taskMap = loadTaskMapForHistory(allHistory);
 
         return allHistory.stream().filter(h -> {
@@ -526,9 +671,67 @@ public class ApproverServiceImpl implements ApproverService {
             if (task != null) {
                 dto.setTitle(task.getTitle());
                 dto.setRequestType(task.getRequestType());
+                dto.setCallbackStatus(task.getCallbackStatus());
+                dto.setCallbackError(task.getCallbackError());
             }
             return dto;
         }).collect(Collectors.toList());
+    }
+
+    @Override
+    public Page<ApprovalHistoryDTO> getApprovalHistory(
+            String approverRole, String approverUser, int page, int size) {
+        if (page < 0) {
+            throw new IllegalArgumentException("Page must be zero or greater.");
+        }
+        if (size < 1 || size > 200) {
+            throw new IllegalArgumentException("Page size must be between 1 and 200.");
+        }
+        String role = normalizeRole(approverRole);
+        PageRequest pageable = PageRequest.of(page, size, Sort.by(
+                Sort.Order.desc("timestamp"), Sort.Order.desc("id")));
+        int scanSize = Math.max(500, size);
+        long visibleBeforePage = (long) page * size;
+        List<ApprovalHistoryDTO> pageContent = new ArrayList<>(size);
+        long visibleTotal = 0;
+        int scanPage = 0;
+        Page<ApprovalHistory> batch;
+        do {
+            batch = historyRepository.findAllByOrderByTimestampDesc(
+                    PageRequest.of(scanPage++, scanSize, Sort.by(
+                            Sort.Order.desc("timestamp"), Sort.Order.desc("id"))));
+            List<ApprovalHistory> history = batch.getContent();
+            Map<String, ApprovalTask> taskMap = loadTaskMapForHistory(history);
+            for (ApprovalHistory item : history) {
+                ApprovalTask task = taskMap.get(item.getTaskId());
+                RequestType type = task != null ? task.getRequestType() : null;
+                boolean allowed = switch (role) {
+                    case "ADMIN" -> type == RequestType.USER_REGISTRATION;
+                    case "SADA", "SYSTEM" -> type != null && type != RequestType.USER_REGISTRATION;
+                    case "MDS" -> type == RequestType.CERTIFICATE_OF_FITNESS
+                            || type == RequestType.MAINTENANCE_DEFECT;
+                    case "OC" -> type == RequestType.SCHEDULE_PROPOSAL;
+                    default -> false;
+                };
+                if (!allowed) {
+                    continue;
+                }
+                if (visibleTotal >= visibleBeforePage && pageContent.size() < size) {
+                    ApprovalHistoryDTO dto = new ApprovalHistoryDTO();
+                    dto.setId(item.getId());
+                    dto.setTaskId(item.getTaskId());
+                    dto.setApproverUsername(item.getApproverUsername());
+                    dto.setDecision(item.getDecision());
+                    dto.setComments(item.getComments());
+                    dto.setTimestamp(item.getTimestamp());
+                    dto.setTitle(task.getTitle());
+                    dto.setRequestType(type);
+                    pageContent.add(dto);
+                }
+                visibleTotal++;
+            }
+        } while (batch.hasNext());
+        return new org.springframework.data.domain.PageImpl<>(pageContent, pageable, visibleTotal);
     }
 
     private Map<String, ApprovalTask> loadTaskMapForHistory(List<ApprovalHistory> history) {

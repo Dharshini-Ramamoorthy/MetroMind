@@ -5,8 +5,6 @@ import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.core.env.Environment;
-import org.springframework.core.env.Profiles;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -14,48 +12,26 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
 class GatewayHeaderAuthenticationFilterTest {
 
     @BeforeEach
     @AfterEach
-    void cleerSecurityContext() {
+    void clearSecurityContext() {
         SecurityContextHolder.clearContext();
     }
 
     @Test
-    void shouldFailFastAtStartupIfSecretMissingInNonDevProfile() {
-        Environment env = mock(Environment.class);
-        when(env.acceptsProfiles(any(Profiles.class))).thenReturn(false);
-
-        IllegalStateException ex = assertThrows(IllegalStateException.class, () ->
-                new GatewayHeaderAuthenticationFilter(env, "", true));
-        trueAssert(ex.getMessage().contains("alert.security.gateway-secret must be configured"));
-    }
-
-    private void trueAssert(boolean cond) {
-        assertTrue(cond);
-    }
-
-    @Test
-    void shouldAllowBlankSecretAtStartupInDevProfile() {
-        Environment env = mock(Environment.class);
-        when(env.acceptsProfiles(any(Profiles.class))).thenReturn(true);
-
-        assertDoesNotThrow(() ->
-                new GatewayHeaderAuthenticationFilter(env, "", true));
+    void shouldFailFastAtStartupIfSecretIsBlank() {
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> new GatewayHeaderAuthenticationFilter(" "));
+        assertTrue(ex.getMessage().contains("alert.security.gateway-secret must be configured"));
     }
 
     @Test
     void shouldRejectIdentityWhenGatewaySecretDoesNotMatch() throws ServletException, IOException {
-        Environment env = mock(Environment.class);
-        when(env.acceptsProfiles(any(Profiles.class))).thenReturn(false);
-
-        GatewayHeaderAuthenticationFilter filter =
-                new GatewayHeaderAuthenticationFilter(env, "valid-secret", true);
+        GatewayHeaderAuthenticationFilter filter = new GatewayHeaderAuthenticationFilter("valid-secret");
 
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/alerts");
         request.addHeader("X-Gateway-Secret", "wrong-secret");
@@ -66,16 +42,30 @@ class GatewayHeaderAuthenticationFilterTest {
 
         filter.doFilter(request, response, chain);
 
+        assertEquals(401, response.getStatus());
         assertNull(SecurityContextHolder.getContext().getAuthentication());
+        verifyNoInteractions(chain);
+    }
+
+    @Test
+    void shouldRejectRequestWhenIdentityHeadersAreMissing() throws ServletException, IOException {
+        GatewayHeaderAuthenticationFilter filter = new GatewayHeaderAuthenticationFilter("valid-secret");
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/alerts");
+        request.addHeader("X-Gateway-Secret", "valid-secret");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+
+        filter.doFilter(request, response, chain);
+
+        assertEquals(401, response.getStatus());
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+        verifyNoInteractions(chain);
     }
 
     @Test
     void shouldAuthenticateWhenGatewaySecretMatches() throws ServletException, IOException {
-        Environment env = mock(Environment.class);
-        when(env.acceptsProfiles(any(Profiles.class))).thenReturn(false);
-
-        GatewayHeaderAuthenticationFilter filter =
-                new GatewayHeaderAuthenticationFilter(env, "valid-secret", true);
+        GatewayHeaderAuthenticationFilter filter = new GatewayHeaderAuthenticationFilter("valid-secret");
 
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/alerts");
         request.addHeader("X-Gateway-Secret", "valid-secret");
@@ -90,5 +80,6 @@ class GatewayHeaderAuthenticationFilterTest {
         assertEquals("user1", SecurityContextHolder.getContext().getAuthentication().getName());
         assertTrue(SecurityContextHolder.getContext().getAuthentication().getAuthorities().stream()
                 .anyMatch(a -> a.getAuthority().equals("ROLE_SADA")));
+        verify(chain).doFilter(request, response);
     }
 }

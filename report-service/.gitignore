@@ -31,3 +31,5 @@ build/
 
 ### VS Code ###
 .vscode/
+# Runtime logs must not be committed.
+*.log

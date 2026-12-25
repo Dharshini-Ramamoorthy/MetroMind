@@ -60,7 +60,11 @@ export default function SignInPage({ onNavigate, onLoginSuccess, apiBaseUrl = AU
             }
             // Handle backend payload: { token, user: {...} }
             const rawUser = data.user || data.data?.user || (data.role ? data : null);
-            const userData = rawUser ? { ...rawUser, token: data.token ?? rawUser.token } : null;
+            const accessToken = data.token ?? rawUser?.token;
+            if (!accessToken) {
+                throw new Error("Sign-in response did not include an access token. Please try again.");
+            }
+            const userData = rawUser ? { ...rawUser, token: accessToken } : null;
             if (userData) {
                 if (typeof onLoginSuccess === "function") {
                     onLoginSuccess(userData);

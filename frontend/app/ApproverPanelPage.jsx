@@ -83,11 +83,14 @@ const TYPE_CONFIG = {
 
 const TRIP_STATUS = {
     PROPOSED: { bg: "rgba(99,102,241,0.10)", color: "#4338CA", dot: "#6366F1", label: "PROPOSED" },
-    PLANNED:  { bg: "rgba(16,185,129,0.10)", color: "#065F46", dot: emerald, label: "APPROVED" },
+    PLANNED:  { bg: "rgba(16,185,129,0.10)", color: "#065F46", dot: emerald, label: "PLANNED" },
     ACTIVE:   { bg: "rgba(0,150,136,0.10)",  color: tealDk,    dot: teal,    label: "ACTIVE" },
-    COMPLETED:{ bg: "rgba(16,185,129,0.10)", color: "#065F46", dot: emerald, label: "COMPLETED" },
-    CANCELLED:{ bg: "rgba(239,68,68,0.10)",  color: "#991B1B", dot: rose,    label: "REJECTED" },
-    MISSED:   { bg: "rgba(239,68,68,0.10)",  color: "#991B1B", dot: rose,    label: "REJECTED" },
+    COMPLETED:{ bg: "rgba(100,116,139,0.10)",color: "#334155", dot: "#475569", label: "COMPLETED" },
+    DELAYED:  { bg: "rgba(245,158,11,0.10)", color: "#92400E", dot: amber,   label: "DELAYED" },
+    DISRUPTED:{ bg: "rgba(225,29,72,0.10)",  color: "#BE123C", dot: "#E11D48", label: "DISRUPTED" },
+    REJECTED: { bg: "rgba(239,68,68,0.10)",  color: "#991B1B", dot: rose,    label: "REJECTED" },
+    CANCELLED:{ bg: "rgba(100,116,139,0.10)",color: "#475569", dot: "#64748B", label: "CANCELLED" },
+    MISSED:   { bg: "rgba(234,88,12,0.10)",  color: "#C2410C", dot: "#EA580C", label: "MISSED" },
     REFORECAST:{ bg: "rgba(245,158,11,0.10)", color: "#92400E", dot: amber,  label: "REFORECAST" },
 };
 
@@ -508,7 +511,7 @@ function DecisionModal({ task, mode, onClose, onSubmit }) {
     );
 }
 
-function HistoryTable({ rows, totalCount, showAll, onToggleShowAll, previewLimit }) {
+function HistoryTable({ rows, totalCount, showAll, onToggleShowAll, previewLimit, onRetryCallback, busyTaskId, hideCallback }) {
     return (
         <div style={{ background: "#fff", border: `1px solid ${bd}`, borderRadius: 14, overflow: "hidden" }}>
             <div style={{ padding: "16px 20px", borderBottom: `1px solid ${bd}`, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -526,14 +529,14 @@ function HistoryTable({ rows, totalCount, showAll, onToggleShowAll, previewLimit
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                     <thead>
                         <tr style={{ background: "#F8FAFC" }}>
-                            {["Decision", "Approver", "Comments & Feedback", "Timestamp"].map(col => (
+                            {["Decision", "Approver", "Comments & Feedback", ...(hideCallback ? [] : ["Callback"]), "Timestamp"].map(col => (
                                 <th key={col} style={{ fontFamily: SANS, fontSize: 10, fontWeight: 700, color: inkM, textTransform: "uppercase", letterSpacing: "0.07em", padding: "10px 16px", textAlign: "left", borderBottom: `1px solid ${bd}` }}>{col}</th>
                             ))}
                         </tr>
                     </thead>
                     <tbody>
                         {rows.length === 0 ? (
-                            <tr><td colSpan={4} style={{ padding: "20px 16px", fontFamily: SANS, fontSize: 12, color: inkM, textAlign: "center" }}>No decisions logged yet.</td></tr>
+                            <tr><td colSpan={hideCallback ? 4 : 5} style={{ padding: "20px 16px", fontFamily: SANS, fontSize: 12, color: inkM, textAlign: "center" }}>No decisions logged yet.</td></tr>
                         ) : (
                             rows.map((row, i) => (
                                 <tr key={(row.taskId || "") + (row.timestamp || i)} style={{ borderBottom: i < rows.length - 1 ? `1px solid ${bd}` : "none" }}>
@@ -548,6 +551,21 @@ function HistoryTable({ rows, totalCount, showAll, onToggleShowAll, previewLimit
                                     </td>
                                     <td style={{ padding: "12px 16px" }}><span style={{ fontFamily: SANS, fontSize: 12, color: inkB }}>{row.approverUsername}</span></td>
                                     <td style={{ padding: "12px 16px", maxWidth: 360 }}><span style={{ fontFamily: SANS, fontSize: 11, color: inkM }}>{row.comments || "—"}</span></td>
+                                    {!hideCallback && <td style={{ padding: "12px 16px", minWidth: 180 }}>
+                                        {row.callbackStatus === "FAILED" ? (
+                                            <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                                                <span style={{ fontFamily: SANS, fontSize: 11, fontWeight: 700, color: "#DC2626" }}>FAILED</span>
+                                                {row.callbackError && <span title={row.callbackError} style={{ fontFamily: SANS, fontSize: 10, color: inkM, maxWidth: 220 }}>{row.callbackError}</span>}
+                                                <button disabled={busyTaskId === row.taskId} onClick={() => onRetryCallback(row.taskId)} style={{ alignSelf: "flex-start", fontFamily: SANS, fontSize: 10, fontWeight: 700, color: "#fff", background: teal, border: "none", borderRadius: 6, padding: "5px 8px", cursor: busyTaskId === row.taskId ? "wait" : "pointer" }}>
+                                                    {busyTaskId === row.taskId ? "Retrying…" : "Retry callback"}
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <span style={{ fontFamily: SANS, fontSize: 11, fontWeight: 700, color: row.callbackStatus === "SUCCEEDED" ? "#059669" : row.callbackStatus === "PROCESSING" ? "#D97706" : inkM }}>
+                                                {row.callbackStatus || "NOT_REQUIRED"}
+                                            </span>
+                                        )}
+                                    </td>}
                                     <td style={{ padding: "12px 16px" }}><span style={{ fontFamily: MONO, fontSize: 11, color: inkM }}>{new Date(row.timestamp).toLocaleString()}</span></td>
                                 </tr>
                             ))
@@ -671,7 +689,18 @@ export default function ApproverPanelPage({ isSignedIn, userRole, userName, onNa
 
     const roleFilteredHistory = useMemo(() => {
         if (isAdmin) {
-            return history.filter(h => h.requestType === "USER_REGISTRATION" || String(h.title || "").toUpperCase().includes("REGISTRATION") || String(h.title || "").toUpperCase().includes("USER"));
+            return history.filter(h => {
+                const isRegistration = h.requestType === "USER_REGISTRATION" ||
+                    String(h.title || "").toUpperCase().includes("REGISTRATION") ||
+                    String(h.title || "").toUpperCase().includes("USER");
+
+                const isObsoleteFailedCallback =
+                    h.requestType === "USER_REGISTRATION" &&
+                    h.callbackStatus === "FAILED" &&
+                    /Registration request not found/i.test(h.callbackError || "");
+
+                return isRegistration && !isObsoleteFailedCallback;
+            });
         }
         if (isSada) {
             return history.filter(h => h.requestType !== "USER_REGISTRATION" && !String(h.title || "").toUpperCase().includes("REGISTRATION") && !String(h.title || "").toUpperCase().includes("USER"));
@@ -688,48 +717,22 @@ export default function ApproverPanelPage({ isSignedIn, userRole, userName, onNa
         try {
             await apiPost(`/api/approver/tasks/${task.taskId}/decision`, { decision, comments });
 
-            // Direct sync with schedule-service for schedule proposals
-            if (task.requestType === "SCHEDULE_PROPOSAL" && task.targetEntityId) {
-                const isDate = /^\d{4}-\d{2}-\d{2}$/.test(task.targetEntityId);
-                if (isDate) {
-                    if (decision === "APPROVED") {
-                        try {
-                            await apiPost(`/api/v1/schedule/approve-day/${task.targetEntityId}`, {});
-                        } catch (err) {
-                            console.warn("Direct schedule sync note:", err);
-                        }
-                    } else if (decision === "REJECTED") {
-                        try {
-                            await apiPost(`/api/v1/schedule/reject-day/${task.targetEntityId}`, {});
-                        } catch (err) {
-                            console.warn("Direct schedule sync note:", err);
-                        }
-                    }
-                    // For CHANGES_REQUESTED, do not reject-day so that trips remain editable and not marked REJECTED in schedule-service.
-                }
-            }
-
-            // Direct sync with maintenance-service for Certificate of Fitness
-            if (task.requestType === "CERTIFICATE_OF_FITNESS" && task.targetEntityId) {
-                const targetStatus = decision === "APPROVED" ? "COMPLETED" : "IN_PROGRESS";
-                try {
-                    const token = getAuthToken();
-                    await fetch(`${API_BASE}/api/v1/maintenance/tickets/${task.targetEntityId}/status`, {
-                        method: "PATCH",
-                        headers: {
-                            "Content-Type": "application/json",
-                            ...(token ? { Authorization: `Bearer ${token}` } : {})
-                        },
-                        body: JSON.stringify({ status: targetStatus, comments: comments || "SADA Decision" })
-                    });
-                } catch (err) {
-                    console.warn("Direct maintenance sync note:", err);
-                }
-            }
-
             await loadAll();
         } catch (e) {
             setError(e instanceof Error ? e.message : "Decision failed");
+        } finally {
+            setBusy(null);
+        }
+    }
+
+    async function retryCallback(taskId) {
+        setBusy(taskId);
+        setError(null);
+        try {
+            await apiPost(`/api/approver/tasks/${taskId}/retry-callback`, {});
+            await loadAll();
+        } catch (e) {
+            setError(e instanceof Error ? e.message : "Callback retry failed");
         } finally {
             setBusy(null);
         }
@@ -822,6 +825,9 @@ export default function ApproverPanelPage({ isSignedIn, userRole, userName, onNa
                     showAll={showAllHistory}
                     onToggleShowAll={() => setShowAllHistory(v => !v)}
                     previewLimit={HISTORY_PREVIEW_LIMIT}
+                    onRetryCallback={retryCallback}
+                    busyTaskId={busyTaskId}
+                    hideCallback={isAdmin}
                 />
             </main>
 

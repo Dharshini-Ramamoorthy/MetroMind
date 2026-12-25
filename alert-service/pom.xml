@@ -15,14 +15,11 @@
     <artifactId>alert-service</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>alert-service</name>
-    <description>KMRL alert-service - incident/alert console, backed by live rule
-        evaluation against fleet-service, schedule-service, maintenance-service and
-        approver-service (see integration/ and rules/ packages)</description>
+    <description>MetroMind user notification service</description>
 
     <properties>
         <java.version>17</java.version>
         <spring-cloud.version>2023.0.3</spring-cloud.version>
-        <resilience4j.version>2.2.0</resilience4j.version>
     </properties>
 
     <dependencyManagement>
@@ -61,29 +58,6 @@
         <dependency>
             <groupId>org.springframework.cloud</groupId>
             <artifactId>spring-cloud-starter-netflix-eureka-client</artifactId>
-        </dependency>
-
-        <!-- @LoadBalanced RestTemplate (see integration.config.RestClientConfig)
-             resolves "http://fleet-service/...", "http://schedule-service/...",
-             "http://maintenance-service/...", "http://approver-service/..." via
-             Eureka instead of hardcoded host:port - same convention already used
-             by approver-service's ApproverServiceImpl and maintenance-service's
-             RestClientConfig. -->
-        <dependency>
-            <groupId>org.springframework.cloud</groupId>
-            <artifactId>spring-cloud-starter-loadbalancer</artifactId>
-        </dependency>
-
-        <!-- @CircuitBreaker / @Retry on the four integration.client.* classes,
-             same pattern as fleet-service's MaintenanceServiceClient. -->
-        <dependency>
-            <groupId>io.github.resilience4j</groupId>
-            <artifactId>resilience4j-spring-boot3</artifactId>
-            <version>${resilience4j.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-aop</artifactId>
         </dependency>
 
         <dependency>

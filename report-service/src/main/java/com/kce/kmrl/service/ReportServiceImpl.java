@@ -19,6 +19,8 @@ import java.util.List;
 @Service
 public class ReportServiceImpl implements ReportService {
 
+    private static final int MAX_PDF_BYTES = 8 * 1024 * 1024;
+
     private final ReportRepository repository;
     private final ReportGenerationService generationService;
     private final ReportPdfGenerator pdfGenerator;
@@ -51,13 +53,16 @@ public class ReportServiceImpl implements ReportService {
 
     @Override
     public ReportResponse getReportById(String id) {
-        Report report = repository.findById(id)
+        Report report = repository.findByIdWithoutPdf(id)
             .orElseThrow(() -> new ReportNotFoundException(id));
         return toResponse(report);
     }
 
     @Override
     public ReportResponse generateLiveReport(GenerateReportRequest request) {
+        if (request == null || request.getCategory() == null || request.getCategory().isBlank()) {
+            throw new IllegalArgumentException("A report category is required.");
+        }
         ReportCategory category = ReportCategory.fromString(request.getCategory());
 
         LiveSummaryDto live = generationService.fetchLiveSummary(category);
@@ -78,33 +83,28 @@ public class ReportServiceImpl implements ReportService {
 
         Report saved = repository.save(report);
 
-        byte[] pdf = pdfGenerator.generate(saved, live);
-        saved.setPdfContent(pdf);
-        saved.setFileSize(formatFileSize(pdf.length));
-        saved.setStatus(ReportStatus.FINAL);
-
-        Report finalSaved = repository.save(saved);
-        return toResponse(finalSaved);
+        try {
+            byte[] pdf = pdfGenerator.generate(saved, live);
+            validatePdfSize(pdf);
+            saved.setPdfContent(pdf);
+            saved.setFileSize(formatFileSize(pdf.length));
+            saved.setStatus(ReportStatus.FINAL);
+            Report finalSaved = repository.save(saved);
+            return toResponse(finalSaved);
+        } catch (RuntimeException generationException) {
+            saved.setStatus(ReportStatus.FAILED);
+            try {
+                repository.save(saved);
+            } catch (Exception statusSaveException) {
+                generationException.addSuppressed(statusSaveException);
+            }
+            throw generationException;
+        }
     }
 
     @Override
     public LiveSummaryDto getLiveSummary() {
         return generationService.fetchLiveSummary();
-    }
-
-    @Override
-    public byte[] getReportPdf(String id) {
-        Report report = repository.findById(id)
-            .orElseThrow(() -> new ReportNotFoundException(id));
-        if (report.getPdfContent() == null) {
-
-            byte[] pdf = pdfGenerator.generate(report, null);
-            report.setPdfContent(pdf);
-            report.setFileSize(formatFileSize(pdf.length));
-            repository.save(report);
-            return pdf;
-        }
-        return report.getPdfContent();
     }
 
     @Override
@@ -118,6 +118,7 @@ public class ReportServiceImpl implements ReportService {
             report.setFileSize(formatFileSize(pdf.length));
             repository.save(report);
         }
+        validatePdfSize(pdf);
         return new ReportDownload(report.getTitle(), pdf);
     }
 
@@ -126,13 +127,32 @@ public class ReportServiceImpl implements ReportService {
         Report report = repository.findById(id)
             .orElseThrow(() -> new ReportNotFoundException(id));
 
-        if (request.getStatus() != null) {
+        if (request == null || request.getStatus() == null || request.getStatus().isBlank()) {
+            throw new IllegalArgumentException("A target report status is required.");
+        }
 
-            report.setStatus(ReportStatus.fromString(request.getStatus()));
+        ReportStatus current = report.getStatus();
+        ReportStatus target = ReportStatus.fromString(request.getStatus());
+        if (current != target) {
+            boolean allowed = (current == ReportStatus.PROCESSING
+                            && (target == ReportStatus.FINAL || target == ReportStatus.FAILED))
+                    || (current == ReportStatus.FINAL && target == ReportStatus.ARCHIVED);
+            if (!allowed) {
+                throw new IllegalArgumentException(
+                        "Invalid report status transition: " + current + " -> " + target
+                                + ". Allowed transitions are PROCESSING -> FINAL/FAILED and FINAL -> ARCHIVED.");
+            }
+            report.setStatus(target);
         }
 
         Report updated = repository.save(report);
         return toResponse(updated);
+    }
+
+    private void validatePdfSize(byte[] pdf) {
+        if (pdf.length > MAX_PDF_BYTES) {
+            throw new IllegalStateException("Generated PDF exceeds the 8 MB report storage limit.");
+        }
     }
 
     private String defaultTitle(ReportCategory category) {

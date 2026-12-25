@@ -16,6 +16,7 @@ public interface MaintenanceService {
     List<MaintenanceResponse> getAllTickets();
     MaintenanceResponse getTicketById(String ticketId);
     void deleteTicket(String ticketId);
+    MaintenanceResponse cancelTicket(String ticketId, String comments);
     void markTrainPulled(String ticketId, String trainNumber);
     MaintenanceResponse retryApprovalSubmission(String ticketId);
     MaintenanceResponse retryWithdrawal(String ticketId);

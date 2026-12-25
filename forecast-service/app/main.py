@@ -31,10 +31,11 @@ those events already originate in your system.
 
 from contextlib import asynccontextmanager
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
 from app.predict import (
     STATIONS, DIRECTIONS, WEATHER_OPTIONS,
@@ -66,6 +67,26 @@ app = FastAPI(
 )
 
 app.add_middleware(GatewayHeaderAuthenticationMiddleware)
+
+KOLKATA_TZ = ZoneInfo("Asia/Kolkata")
+
+ACTUAL_RIDERSHIP_ALLOWED_ROLES = {"OC", "SADA"}
+
+
+def _require_actual_ridership_role(request: Request) -> None:
+    """Only Operational Controllers and Schedule Analysts may access actual ridership data."""
+    role = getattr(request.state, "user_role", None)
+    if role not in ACTUAL_RIDERSHIP_ALLOWED_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Only OC and SADA roles may access actual ridership data",
+        )
+
+def _to_kolkata_time(value: datetime) -> datetime:
+    """Interpret naive API timestamps as Kolkata local time and normalize aware values."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=KOLKATA_TZ)
+    return value.astimezone(KOLKATA_TZ)
 
 class DemandResponse(BaseModel):
     station: str
@@ -99,7 +120,7 @@ class ActualRidershipRecord(BaseModel):
     weather: str
     is_holiday: bool = False
     special_event: bool = False
-    passenger_count: int
+    passenger_count: int = Field(ge=0)
 
 class ActualsSubmitResponse(BaseModel):
     id: str
@@ -114,7 +135,8 @@ def health():
     }
 
 @app.post("/api/v1/forecast/actuals", response_model=ActualsSubmitResponse)
-def submit_actual_ridership(record: ActualRidershipRecord):
+def submit_actual_ridership(record: ActualRidershipRecord, request: Request):
+    _require_actual_ridership_role(request)
     """
     Record ONE real, observed ridership figure — a real number for a real
     day, however you have it right now (manual entry today, AFC gate export
@@ -131,19 +153,29 @@ def submit_actual_ridership(record: ActualRidershipRecord):
         raise HTTPException(status_code=400, detail=f"direction must be one of {DIRECTIONS}")
     if record.weather not in WEATHER_OPTIONS:
         raise HTTPException(status_code=400, detail=f"weather must be one of {WEATHER_OPTIONS}")
+    try:
+        observed_at = datetime.fromisoformat(record.timestamp.strip().replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        raise HTTPException(status_code=400, detail="timestamp must be a valid ISO 8601 date-time")
+    observed_at = _to_kolkata_time(observed_at)
+    if observed_at > datetime.now(KOLKATA_TZ):
+        raise HTTPException(status_code=400, detail="Actual ridership timestamp cannot be in the future")
+    record.timestamp = observed_at.isoformat()
 
     inserted_id = insert_actual(record.model_dump())
     total = count_actuals()
     return ActualsSubmitResponse(id=inserted_id, total_actuals_recorded=total)
 
 @app.get("/api/v1/forecast/actuals/count")
-def get_actuals_count():
+def get_actuals_count(request: Request):
+    _require_actual_ridership_role(request)
     """How many real rows have been recorded so far — a quick sanity
     check / progress tracker toward having enough real data to retrain on."""
     return {"total_actuals_recorded": count_actuals()}
 
 @app.get("/api/v1/forecast/actuals/recent")
-def get_recent_actual_records(limit: int = Query(50, ge=1, le=500)):
+def get_recent_actual_records(request: Request, limit: int = Query(50, ge=1, le=500)):
+    _require_actual_ridership_role(request)
     return {"records": get_recent_actuals(limit)}
 
 @app.get("/api/v1/forecast/demand", response_model=DemandResponse)
@@ -161,6 +193,7 @@ def get_demand(
         raise HTTPException(status_code=400, detail="timestamp must be ISO 8601, e.g. 2025-08-15T08:00:00")
 
     try:
+        dt = _to_kolkata_time(dt)
         demand = predict_demand(station, direction, weather, dt, is_holiday, special_event)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -238,6 +271,7 @@ def get_schedule_recommendation(
     if weather not in WEATHER_OPTIONS:
         raise HTTPException(status_code=400, detail=f"weather must be one of {WEATHER_OPTIONS}")
 
+    dt = _to_kolkata_time(dt)
     corridor = predict_corridor_demand(weather, dt, is_holiday, special_event)
     peak_key = max(corridor, key=corridor.get)
     peak_demand = corridor[peak_key]
@@ -275,6 +309,9 @@ def get_daily_forecast_profile(
         parsed_date = datetime.strptime(service_date.strip(), "%Y-%m-%d")
     except ValueError:
         raise HTTPException(status_code=400, detail="service_date must be YYYY-MM-DD")
+
+    if weather not in WEATHER_OPTIONS:
+        raise HTTPException(status_code=400, detail=f"weather must be one of {WEATHER_OPTIONS}")
 
     slots = predict_daily_profile(weather, parsed_date, is_holiday, special_event, incident)
     return {

@@ -40,6 +40,10 @@ public class ForecastScheduleResponse {
     @com.fasterxml.jackson.annotation.JsonAlias("recommendedFleetSize")
     private int recommendedFleetSize;
 
+    @com.fasterxml.jackson.annotation.JsonProperty("is_peak")
+    @com.fasterxml.jackson.annotation.JsonAlias("isPeak")
+    private Boolean isPeak;
+
     @com.fasterxml.jackson.annotation.JsonProperty("estimated_capacity_pct")
     @com.fasterxml.jackson.annotation.JsonAlias("estimatedCapacityPct")
     private int estimatedCapacityPct;
@@ -74,6 +78,8 @@ public class ForecastScheduleResponse {
     public void setRecommendedHeadwaySeconds(int recommendedHeadwaySeconds) { this.recommendedHeadwaySeconds = recommendedHeadwaySeconds; }
     public int getRecommendedFleetSize() { return recommendedFleetSize; }
     public void setRecommendedFleetSize(int recommendedFleetSize) { this.recommendedFleetSize = recommendedFleetSize; }
+    public Boolean getIsPeak() { return isPeak; }
+    public void setIsPeak(Boolean isPeak) { this.isPeak = isPeak; }
     public int getEstimatedCapacityPct() { return estimatedCapacityPct; }
     public void setEstimatedCapacityPct(int estimatedCapacityPct) { this.estimatedCapacityPct = estimatedCapacityPct; }
     public String getDataSource() { return dataSource; }

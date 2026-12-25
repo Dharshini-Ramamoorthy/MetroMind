@@ -45,12 +45,21 @@ public class TrainAssignmentService {
     }
 
     public TrainAssetDto findSafeTrain(ScheduleTrip trip, List<ScheduleTrip> dayTrips, List<TrainAssetDto> candidatePool, StringBuilder resultReason) {
-        return findSafeTrain(trip, dayTrips, null, candidatePool, resultReason);
+        return findSafeTrain(trip, dayTrips, null, candidatePool, resultReason,
+                com.kce.kmrl.schedule.util.TimeUtil.isPeak(trip.getStartMinutes()));
     }
 
     public TrainAssetDto findSafeTrain(ScheduleTrip trip, List<ScheduleTrip> dayTrips,
                                        Map<String, List<ScheduleTrip>> tripsByTrain,
                                        List<TrainAssetDto> candidatePool, StringBuilder resultReason) {
+        return findSafeTrain(trip, dayTrips, tripsByTrain, candidatePool, resultReason,
+                com.kce.kmrl.schedule.util.TimeUtil.isPeak(trip.getStartMinutes()));
+    }
+
+    public TrainAssetDto findSafeTrain(ScheduleTrip trip, List<ScheduleTrip> dayTrips,
+                                       Map<String, List<ScheduleTrip>> tripsByTrain,
+                                       List<TrainAssetDto> candidatePool, StringBuilder resultReason,
+                                       boolean isPeak) {
         if (candidatePool == null || candidatePool.isEmpty()) {
             if (resultReason != null) {
                 resultReason.append("Candidate fleet pool is empty.");
@@ -77,10 +86,6 @@ public class TrainAssignmentService {
                 .count();
         long totalFleet = resolveTotalFleetCount(operational);
         double maintenancePct = totalFleet > 0 ? Math.max(0.0, (totalFleet - operational) / (double) totalFleet) : 0.0;
-
-        int startM = trip.getStartMinutes();
-        boolean isPeak = (startM >= 7 * 60 && startM < 10 * 60 + 30)
-                      || (startM >= 17 * 60 && startM < 20 * 60);
 
         int effectiveReserve = minReserveTrains;
         if (maintenancePct > 0.20) {
@@ -112,9 +117,8 @@ public class TrainAssignmentService {
             boolean isToday = com.kce.kmrl.schedule.util.TimeUtil.today().equals(sDate);
             boolean available;
             if (isToday) {
-                available = availabilityCache.get().computeIfAbsent(train.getId(), tid ->
-                    fleetClient.checkTrainAvailability(tid, trip.getStartTime(), trip.getEndTime())
-                );
+                available = fleetClient.checkTrainAvailability(
+                        train.getId(), trip.getStartTime(), trip.getEndTime(), trip.getId());
             } else {
                 available = train.getStatus() == null || !"IN_MAINTENANCE".equalsIgnoreCase(train.getStatus());
             }
