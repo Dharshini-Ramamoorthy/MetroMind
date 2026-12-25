@@ -131,21 +131,27 @@ public class DynamicScheduleEngine {
         List<ScheduleTrip> todaysTrips = tripRepository.findByServiceDate(today);
         if (todaysTrips == null || todaysTrips.isEmpty()) return;
 
-        for (ScheduleTrip trip : todaysTrips) {
-            TripStatus status = trip.getStatus();
+        // Finish earlier duties before dispatching new ones. This keeps a train
+        // assigned to a back-to-back trip IN_SERVICE instead of letting the
+        // previous trip's completion incorrectly return it to STANDBY.
+        todaysTrips.stream()
+                .filter(t -> t.getStatus() == TripStatus.ACTIVE || t.getStatus() == TripStatus.DELAYED)
+                .filter(t -> currentMinutes >= t.getEndMinutes())
+                .sorted(Comparator.comparingInt(ScheduleTrip::getEndMinutes))
+                .forEach(t -> completeTrip(t, t.getStatus()));
 
-            // SADA approval makes a future trip PLANNED. The lifecycle scheduler
-            // dispatches it at departure and completes it at its scheduled end.
-            if (status == TripStatus.PLANNED && currentMinutes >= trip.getStartMinutes()) {
-                if (activateTrip(trip, currentMinutes < trip.getEndMinutes())) {
-                    status = TripStatus.ACTIVE;
-                }
-            }
-
-            if (status == TripStatus.ACTIVE && currentMinutes >= trip.getEndMinutes()) {
-                completeTrip(trip);
-            }
-        }
+        // Process planned trips in timetable order. If the scheduler was down
+        // for an entire trip window, it catches up through ACTIVE then COMPLETED.
+        todaysTrips.stream()
+                .filter(t -> t.getStatus() == TripStatus.PLANNED)
+                .filter(t -> currentMinutes >= t.getStartMinutes())
+                .sorted(Comparator.comparingInt(ScheduleTrip::getStartMinutes))
+                .forEach(t -> {
+                    if (activateTrip(t, currentMinutes < t.getEndMinutes())
+                            && currentMinutes >= t.getEndMinutes()) {
+                        completeTrip(t, TripStatus.ACTIVE);
+                    }
+                });
     }
 
     private boolean activateTrip(ScheduleTrip trip, boolean departureWindowStillOpen) {
@@ -198,7 +204,7 @@ public class DynamicScheduleEngine {
         return true;
     }
 
-    private boolean completeTrip(ScheduleTrip trip) {
+    private boolean completeTrip(ScheduleTrip trip, TripStatus expectedStatus) {
         String trainId = trip.getAssignedTrainId();
         String fleetStatus = "STANDBY";
         if (hasText(trainId) && !"Train Not Assigned".equalsIgnoreCase(trainId)
@@ -207,7 +213,7 @@ public class DynamicScheduleEngine {
         }
 
         String reason = "Automatically completed at scheduled end time.";
-        if (!tryClaimTripTransition(trip, TripStatus.ACTIVE, TripStatus.COMPLETED,
+        if (!tryClaimTripTransition(trip, expectedStatus, TripStatus.COMPLETED,
                 Map.of("changedBy", "SYSTEM", "changeReason", reason))) {
             return false;
         }
@@ -219,7 +225,7 @@ public class DynamicScheduleEngine {
 
         if (hasText(trainId) && !"Train Not Assigned".equalsIgnoreCase(trainId)
                 && !fleetClient.updateTrainStatus(trainId, fleetStatus)) {
-            rollbackTripTransition(trip, TripStatus.COMPLETED, TripStatus.ACTIVE,
+            rollbackTripTransition(trip, TripStatus.COMPLETED, expectedStatus,
                     "Automatic completion was deferred because fleet-service was unavailable.");
             log.warn("Automatic completion of trip {} deferred: fleet-service could not update train {} to {}.",
                     trip.getTripCode(), trainId, fleetStatus);
