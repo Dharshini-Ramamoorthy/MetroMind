@@ -204,6 +204,7 @@ public class ScheduleController {
         return ResponseEntity.ok(Map.of(
             "message", "Granular trip decisions applied for " + request.getServiceDate().trim(),
             "approvedCount", result.getOrDefault("approved", 0),
+            "missedCount", result.getOrDefault("missed", 0),
             "rejectedCount", result.getOrDefault("rejected", 0)
         ));
     }
