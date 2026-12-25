@@ -1,7 +1,5 @@
 package com.kce.kmrl.schedule.service;
 
-import com.kce.kmrl.schedule.model.ScheduleTrip;
-import com.kce.kmrl.schedule.model.TripStatus;
 import com.kce.kmrl.schedule.repository.ScheduleTripRepository;
 import com.kce.kmrl.schedule.util.TimeUtil;
 import org.slf4j.Logger;
@@ -10,7 +8,6 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Service
 public class DataInitializerService implements CommandLineRunner {
@@ -26,30 +23,16 @@ public class DataInitializerService implements CommandLineRunner {
     @Override
     public void run(String... args) {
         String today = TimeUtil.today();
-        List<ScheduleTrip> existingTrips = tripRepository.findByServiceDate(today);
+        List<?> existingTrips = tripRepository.findByServiceDate(today);
         if (existingTrips == null || existingTrips.isEmpty()) {
             log.info("No schedule found for {} on startup — skipping automatic timetable generation (planner trigger required).", today);
             return;
         }
-        log.info("Existing schedule for {} found ({} trips) — reconciling elapsed trips only.", today, existingTrips.size());
-        reconcileAfterRestart(existingTrips);
-    }
 
-    private void reconcileAfterRestart(List<ScheduleTrip> todaysTrips) {
-        int currentMinutes = TimeUtil.nowMinutes();
-        List<ScheduleTrip> missed = todaysTrips.stream()
-                .filter(t -> (t.getStatus() == TripStatus.PLANNED
-                        || t.getStatus() == TripStatus.AWAITING_REPLACEMENT)
-                        && t.getStartMinutes() <= currentMinutes)
-                .collect(Collectors.toList());
-        if (missed.isEmpty()) {
-            return;
-        }
-        for (ScheduleTrip t : missed) {
-            t.setStatus(TripStatus.MISSED);
-            t.setChangeReason("Departure time passed before an operational dispatch was recorded.");
-        }
-        tripRepository.saveAll(missed);
-        log.info("Restart reconciliation: {} undispatched trip(s) marked MISSED.", missed.size());
+        // Do not mark elapsed PLANNED trips as MISSED during startup. The
+        // lifecycle scheduler will catch up PLANNED -> ACTIVE -> COMPLETED
+        // transitions using the scheduled time window and update fleet state.
+        log.info("Existing schedule for {} found ({} trips) — lifecycle reconciliation delegated to the scheduler.",
+                today, existingTrips.size());
     }
 }
