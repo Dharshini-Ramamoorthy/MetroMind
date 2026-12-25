@@ -1199,6 +1199,8 @@ public class ScheduleService {
     public Map<String, Integer> decideSelectedTrips(String serviceDate, List<String> approvedTripIds, List<String> rejectedTripIds, String callerRole, String reason) {
         scheduleLock.lock();
         try {
+            // Use one decision timestamp for every trip in this approval batch.
+            LocalDateTime approvalAt = TimeUtil.nowDateTime();
             List<ScheduleTrip> proposed = tripRepository.findByServiceDate(serviceDate).stream()
                     .filter(t -> t.getStatus() == TripStatus.PROPOSED)
                     .collect(Collectors.toList());
