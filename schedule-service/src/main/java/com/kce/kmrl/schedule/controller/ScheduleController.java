@@ -7,7 +7,9 @@ import com.kce.kmrl.schedule.dto.ProposeTripRequest;
 import com.kce.kmrl.schedule.dto.StatusUpdateRequest;
 import com.kce.kmrl.schedule.dto.WithdrawTrainRequest;
 import com.kce.kmrl.schedule.dto.WithdrawTrainResponse;
+import com.kce.kmrl.schedule.dto.TripDisruptionRequest;
 import com.kce.kmrl.schedule.model.ScheduleTrip;
+import com.kce.kmrl.schedule.model.ServiceDisruption;
 import com.kce.kmrl.schedule.service.ScheduleService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -40,6 +42,32 @@ public class ScheduleController {
         }
         WithdrawTrainResponse response = service.withdrawTrain(request.getTrainId(), request.isEmergency());
         return ResponseEntity.ok(response);
+    }
+
+    @PreAuthorize("hasRole('SYSTEM')")
+    @PostMapping("/trips/{tripId}/disruptions")
+    public ResponseEntity<ServiceDisruption> reportTripDisruption(
+            @PathVariable String tripId,
+            @RequestBody TripDisruptionRequest request,
+            Authentication authentication) {
+        String actor = authentication != null ? authentication.getName() : "unknown";
+        return ResponseEntity.ok(service.reportTripDisruption(tripId, request, actor));
+    }
+
+    @GetMapping("/trips/{tripId}/disruptions")
+    public ResponseEntity<List<ServiceDisruption>> getTripDisruptions(@PathVariable String tripId) {
+        return ResponseEntity.ok(service.getTripDisruptions(tripId));
+    }
+
+    @PreAuthorize("hasRole('SYSTEM')")
+    @PatchMapping("/disruptions/{disruptionId}/handling")
+    public ResponseEntity<ServiceDisruption> updateDisruptionHandling(
+            @PathVariable String disruptionId,
+            @RequestBody Map<String, String> request,
+            Authentication authentication) {
+        String actor = authentication != null ? authentication.getName() : "unknown";
+        return ResponseEntity.ok(service.updateDisruptionHandling(
+                disruptionId, request.get("status"), request.get("notes"), actor));
     }
 
     @PreAuthorize("hasAnyRole('OC','SYSTEM')")

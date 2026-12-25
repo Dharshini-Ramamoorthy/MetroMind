@@ -21,7 +21,6 @@ public class ServiceDisruption {
     private Instant reportedAt;
     private String updatedBy;
     private Instant updatedAt;
-
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
     public String getTripId() { return tripId; }

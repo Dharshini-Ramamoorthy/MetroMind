@@ -350,10 +350,11 @@ public class DynamicScheduleEngine {
         if (emergency) {
             for (ScheduleTrip activeTrip : targetTrainTrips) {
                 if (activeTrip.getStatus() == TripStatus.ACTIVE || activeTrip.getStatus() == TripStatus.DELAYED) {
-                    activeTrip.setStatus(TripStatus.CANCELLED);
+                    activeTrip.setStatus(TripStatus.DISRUPTED);
                     activeTrip.setChangedBy("MAINTENANCE");
                     activeTrip.setChangedAt(Instant.now());
-                    activeTrip.setChangeReason("Emergency withdrawal of train " + trainId + "; active trip CANCELLED.");
+                    activeTrip.setChangeReason("Emergency withdrawal of train " + trainId
+                            + "; trip interrupted. Control-room passenger handling is required.");
                     tripsToSave.add(activeTrip);
                 }
             }

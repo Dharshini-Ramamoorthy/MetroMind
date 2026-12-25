@@ -20,6 +20,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import com.kce.kmrl.schedule.model.ServiceDisruption;
+import com.kce.kmrl.schedule.dto.TripDisruptionRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
@@ -66,6 +71,9 @@ public class ScheduleService {
      */
     @org.springframework.beans.factory.annotation.Autowired
     private ScheduleGenerationLockService generationLockService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private MongoTemplate mongoTemplate;
 
     private static final class DateLockEntry {
         final java.util.concurrent.locks.ReentrantLock lock = new java.util.concurrent.locks.ReentrantLock();
@@ -207,12 +215,12 @@ public class ScheduleService {
                     continue;
                 }
                 if (isToday && (existingTrip.getStatus() == TripStatus.ACTIVE
+                        || existingTrip.getStatus() == TripStatus.DELAYED
                         || existingTrip.getStatus() == TripStatus.COMPLETED
-                        || existingTrip.getEndMinutes() <= nowM)) {
-                    if (existingTrip.getEndMinutes() <= nowM && existingTrip.getStatus() != TripStatus.COMPLETED) {
-                        existingTrip.setStatus(TripStatus.COMPLETED);
-                        preservedUpdated.add(existingTrip);
-                    }
+                        || existingTrip.getStatus() == TripStatus.DISRUPTED
+                        || existingTrip.getStatus() == TripStatus.CANCELLED
+                        || existingTrip.getStatus() == TripStatus.MISSED)) {
+                    // Preserve actual operational outcomes; do not infer completion from the clock.
                     preservedTrips.add(existingTrip);
                 } else {
                     obsoleteTrips.add(existingTrip);
@@ -313,7 +321,8 @@ public class ScheduleService {
                 }
             }
             int seq = preservedTrips.size() + 1;
-            double cursor = DAY_START;
+            // Generate only future departures for today's service.
+            double cursor = Math.max(DAY_START, isToday ? nowM + 2 : DAY_START);
 
             int lastDepartureMin = (festival || holiday) ? (23 * 60) : (22 * 60 + 30);
             while (cursor <= lastDepartureMin) {
@@ -600,15 +609,8 @@ public class ScheduleService {
                 trainAccumMileage.merge(bestTrain.getId(), 25.6, Double::sum);
                 trainNextRoute.put(bestTrain.getId(), ROUTE_A.equals(routeName) ? ROUTE_B : ROUTE_A);
 
-                TripStatus status = TripStatus.PROPOSED;
-                if (isToday) {
-                    if (trip.getEndMinutes() <= nowM) {
-                        status = TripStatus.COMPLETED;
-                    } else if (trip.getStartMinutes() <= nowM && trip.getEndMinutes() > nowM) {
-                        status = TripStatus.ACTIVE;
-                    }
-                }
-                trip.setStatus(status);
+                // Only SADA approval and dispatch can advance this trip's lifecycle.
+                trip.setStatus(TripStatus.PROPOSED);
                 trips.add(trip);
                 tripsByTrain.computeIfAbsent(bestTrain.getId(), k -> new ArrayList<>()).add(trip);
 
@@ -678,42 +680,7 @@ public class ScheduleService {
             }
             log.info("DB SAVE TIME = {} ms ({} new, {} preserved)", System.currentTimeMillis() - t, newTrips.size(), preservedTrips.size());
 
-            if (isToday) {
-                List<String> updatedToInService = new ArrayList<>();
-                String failedTrainId = null;
-
-                for (TrainAssetDto train : activePool) {
-                    if (fleetClient.updateTrainStatus(train.getId(), "IN_SERVICE")) {
-                        updatedToInService.add(train.getId());
-                    } else {
-                        failedTrainId = train.getId();
-                        break;
-                    }
-                }
-                if (failedTrainId == null) {
-                    for (TrainAssetDto train : yardReserveFleet) {
-                        if (!fleetClient.updateTrainStatus(train.getId(), "STANDBY")) {
-                            failedTrainId = train.getId();
-                            break;
-                        }
-                    }
-                }
-                if (failedTrainId != null) {
-                    log.error("Fleet status synchronization failed for train {} during today's schedule activation ({}); rolling back generated trips.",
-                            failedTrainId, serviceDate);
-                    for (String tid : updatedToInService) {
-                        fleetClient.updateTrainStatus(tid, "STANDBY");
-                    }
-                    if (!newTrips.isEmpty()) {
-                        tripRepository.deleteAll(newTrips);
-                    }
-                    if (!obsoleteTrips.isEmpty()) {
-                        tripRepository.saveAll(obsoleteTrips);
-                    }
-                    throw new DependentServiceUnavailableException(
-                            "Schedule generation aborted: fleet-service failed to synchronize train " + failedTrainId + ".");
-                }
-            }
+            // Fleet state is changed by dispatch and withdrawal, not by schedule generation.
 
             List<ScheduleTrip> finalTrips = new ArrayList<>(preservedTrips);
             finalTrips.addAll(newTrips);
@@ -730,6 +697,63 @@ public class ScheduleService {
         } finally {
             scheduleLock.unlock();
         }
+    }
+
+
+    public ServiceDisruption reportTripDisruption(String tripId, TripDisruptionRequest request, String actor) {
+        if (request == null || !hasText(request.getReason()) || !hasText(request.getLastKnownStation())) {
+            throw new IllegalArgumentException("reason and lastKnownStation are required.");
+        }
+        if (request.getEstimatedAffectedPassengers() != null && request.getEstimatedAffectedPassengers() < 0) {
+            throw new IllegalArgumentException("estimatedAffectedPassengers cannot be negative.");
+        }
+        ScheduleTrip trip = tripRepository.findById(tripId)
+                .orElseThrow(() -> new IllegalArgumentException("Trip not found: " + tripId));
+        if (trip.getStatus() != TripStatus.ACTIVE && trip.getStatus() != TripStatus.DELAYED) {
+            throw new IllegalStateException("Only an ACTIVE or DELAYED trip can be reported as an in-progress disruption.");
+        }
+        if (!hasText(trip.getAssignedTrainId())) {
+            throw new IllegalStateException("The disrupted trip has no assigned train.");
+        }
+        scheduleEngine.withdrawTrain(trip.getAssignedTrainId(), true);
+        ScheduleTrip updatedTrip = tripRepository.findById(tripId).orElse(trip);
+        if (updatedTrip.getStatus() != TripStatus.DISRUPTED) {
+            throw new IllegalStateException("Could not mark the active trip DISRUPTED; verify fleet withdrawal before retrying.");
+        }
+        ServiceDisruption disruption = new ServiceDisruption();
+        disruption.setId(UUID.randomUUID().toString());
+        disruption.setTripId(tripId);
+        disruption.setTrainId(trip.getAssignedTrainId());
+        disruption.setReason(request.getReason().trim());
+        disruption.setSeverity(hasText(request.getSeverity()) ? request.getSeverity().trim().toUpperCase(Locale.ROOT) : "UNSPECIFIED");
+        disruption.setLastKnownStation(request.getLastKnownStation().trim());
+        disruption.setEstimatedAffectedPassengers(request.getEstimatedAffectedPassengers());
+        disruption.setStatus("OPEN");
+        disruption.setPassengerHandlingStatus("PENDING_CONTROL_ROOM_ACTION");
+        disruption.setOperationalNotes(request.getOperationalNotes());
+        disruption.setReportedBy(hasText(actor) ? actor : "unknown");
+        disruption.setReportedAt(Instant.now());
+        return mongoTemplate.save(disruption);
+    }
+
+    public List<ServiceDisruption> getTripDisruptions(String tripId) {
+        return mongoTemplate.find(Query.query(Criteria.where("tripId").is(tripId)), ServiceDisruption.class);
+    }
+
+    public ServiceDisruption updateDisruptionHandling(String disruptionId, String status, String notes, String actor) {
+        if (!hasText(status)) throw new IllegalArgumentException("Passenger-handling status is required.");
+        Set<String> allowed = Set.of("PENDING_CONTROL_ROOM_ACTION", "PASSENGERS_ALIGHTED",
+                "PASSENGERS_TRANSFERRED", "ALTERNATIVE_SERVICE_ARRANGED", "RESOLVED");
+        String normalized = status.trim().toUpperCase(Locale.ROOT);
+        if (!allowed.contains(normalized)) throw new IllegalArgumentException("Unsupported passenger-handling status: " + status);
+        ServiceDisruption disruption = mongoTemplate.findById(disruptionId, ServiceDisruption.class);
+        if (disruption == null) throw new IllegalArgumentException("Disruption not found: " + disruptionId);
+        disruption.setPassengerHandlingStatus(normalized);
+        disruption.setStatus("RESOLVED".equals(normalized) ? "CLOSED" : "OPEN");
+        if (notes != null) disruption.setOperationalNotes(notes);
+        disruption.setUpdatedBy(hasText(actor) ? actor : "unknown");
+        disruption.setUpdatedAt(Instant.now());
+        return mongoTemplate.save(disruption);
     }
 
     private boolean isPeakForecast(ForecastScheduleResponse forecast) {
