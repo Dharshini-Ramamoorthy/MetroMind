@@ -147,13 +147,12 @@ public class DynamicScheduleEngine {
             } else if ((status == TripStatus.PLANNED || status == TripStatus.AWAITING_REPLACEMENT)
                     && currentMinutes >= trip.getEndMinutes()) {
                 handleMissed(trip);
-            } else if (status == TripStatus.ACTIVE && currentMinutes >= trip.getEndMinutes()) {
+            } else if ((status == TripStatus.ACTIVE || status == TripStatus.DELAYED)
+                    && trip.getActualEndMinutes() != null
+                    && currentMinutes >= trip.getActualEndMinutes()) {
+                // Do not mark a train trip COMPLETED from its timetable estimate.
+                // Completion requires an actual end-time confirmation from operations.
                 handleAutoComplete(trip);
-            } else if (status == TripStatus.DELAYED) {
-                Integer effectiveEnd = resolveDelayedEndMinutes(trip);
-                if (effectiveEnd != null && currentMinutes >= effectiveEnd) {
-                    handleAutoComplete(trip);
-                }
             }
         }
     }
