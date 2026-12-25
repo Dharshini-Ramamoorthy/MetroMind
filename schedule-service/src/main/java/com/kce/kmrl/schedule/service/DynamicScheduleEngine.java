@@ -140,12 +140,6 @@ public class DynamicScheduleEngine {
             if ((status == TripStatus.PLANNED || status == TripStatus.AWAITING_REPLACEMENT)
                     && currentMinutes >= trip.getStartMinutes()) {
                 handleMissed(trip);
-            } else if ((status == TripStatus.ACTIVE || status == TripStatus.DELAYED)
-                    && trip.getActualEndMinutes() != null
-                    && currentMinutes >= trip.getActualEndMinutes()) {
-                // Completion still depends on the recorded actual end time, not
-                // the timetable's estimated end time.
-                handleAutoComplete(trip);
             }
         }
     }
@@ -270,28 +264,6 @@ public class DynamicScheduleEngine {
             tripRepository.save(trip);
         }
         log.warn("Trip {} starting now without an available train; marked AWAITING_REPLACEMENT.", trip.getTripCode());
-    }
-
-    private void handleAutoComplete(ScheduleTrip trip) {
-        TripStatus expected = trip.getStatus();
-        if (!tryClaimTripTransition(trip, expected, TripStatus.COMPLETED, null)) {
-            return;
-        }
-        String trainId = trip.getAssignedTrainId();
-        trip.setStatus(TripStatus.COMPLETED);
-        if (mongoTemplate == null) {
-            tripRepository.save(trip);
-        }
-
-        if (trainId != null) {
-            boolean updated = fleetClient.updateTrainStatus(trainId, "STANDBY");
-            if (updated) {
-                log.info("AUTO COMPLETE: Trip {} completed. Train {} returned to STANDBY.", trip.getTripCode(), trainId);
-            } else {
-                log.warn("AUTO COMPLETE: Trip {} marked COMPLETED, but failed to return train {} to STANDBY on fleet-service.",
-                        trip.getTripCode(), trainId);
-            }
-        }
     }
 
     public WithdrawTrainResponse withdrawTrain(String trainId, boolean emergency) {
