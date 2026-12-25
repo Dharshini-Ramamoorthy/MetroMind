@@ -71,7 +71,7 @@ spring:
             - Path=/api/v1/forecast/**
           metadata:
             connect-timeout: 3000
-            response-timeout: 10000
+            response-timeout: 120s
           filters:
             - name: CircuitBreaker
               args: {name: forecastServiceCB, fallbackUri: forward:/fallback/forecast-service}
@@ -107,7 +107,8 @@ resilience4j:
       userServiceCB: &tl
         timeout-duration: 15s
       fleetServiceCB: *tl
-      scheduleServiceCB: *tl
+      scheduleServiceCB: 
+        timeout-duration: 120s
       maintenanceServiceCB: *tl
       alertServiceCB: *tl
       reportServiceCB: *tl
