@@ -46,7 +46,11 @@ class ScheduleLifecycleAuditTest {
     }
 
     private void setFixedKolkataTime(LocalDate date, int hour, int minute) {
-        Instant instant = LocalDateTime.of(date, java.time.LocalTime.of(hour, minute))
+        setFixedKolkataTime(date, hour, minute, 0);
+    }
+
+    private void setFixedKolkataTime(LocalDate date, int hour, int minute, int second) {
+        Instant instant = LocalDateTime.of(date, java.time.LocalTime.of(hour, minute, second))
                 .atZone(TimeUtil.KOLKATA)
                 .toInstant();
         TimeUtil.setClock(Clock.fixed(instant, TimeUtil.KOLKATA));
@@ -96,7 +100,7 @@ class ScheduleLifecycleAuditTest {
     @Test
     void generateTodayAt9AmCreatesOnlyFutureProposedTrips() {
         LocalDate date = LocalDate.now(TimeUtil.KOLKATA);
-        setFixedKolkataTime(date, 9, 0);
+        setFixedKolkataTime(date, 9, 0, 30);
         String today = TimeUtil.today();
 
         ScheduleTripRepository repo = mock(ScheduleTripRepository.class);
@@ -127,8 +131,8 @@ class ScheduleLifecycleAuditTest {
 
         assertFalse(generated.isEmpty());
         for (ScheduleTrip trip : generated) {
-            assertTrue(trip.getStartMinutes() >= 9 * 60,
-                    "Trip " + trip.getTripCode() + " started before 09:00 AM: " + trip.getStartMinutes());
+            assertTrue(trip.getStartMinutes() >= 9 * 60 + 1,
+                    "Trip " + trip.getTripCode() + " started before the first full minute after the 09:00:30 Generate click: " + trip.getStartMinutes());
             assertEquals(TripStatus.PROPOSED, trip.getStatus(),
                     "Generated trip " + trip.getTripCode() + " must be PROPOSED");
         }
@@ -138,7 +142,7 @@ class ScheduleLifecycleAuditTest {
     @Test
     void sadaApprovalAt930MarksPastDepartureMissedAndFutureDeparturePlanned() {
         LocalDate date = LocalDate.now(TimeUtil.KOLKATA);
-        setFixedKolkataTime(date, 9, 30);
+        setFixedKolkataTime(date, 9, 30, 30);
         String today = TimeUtil.today();
 
         ScheduleTrip pastProposal = new ScheduleTrip();
@@ -152,6 +156,18 @@ class ScheduleLifecycleAuditTest {
         pastProposal.setEndTime("10:00 AM");
         pastProposal.setAssignedTrainId("TS-01");
         pastProposal.setStatus(TripStatus.PROPOSED);
+
+        ScheduleTrip proposalAtApprovalMinute = new ScheduleTrip();
+        proposalAtApprovalMinute.setId("TR-AT-APPROVAL-MINUTE");
+        proposalAtApprovalMinute.setTripCode("RUN-0930");
+        proposalAtApprovalMinute.setServiceDate(today);
+        proposalAtApprovalMinute.setRouteName("Aluva to Thrippunithura");
+        proposalAtApprovalMinute.setStartMinutes(9 * 60 + 30);
+        proposalAtApprovalMinute.setEndMinutes(10 * 60 + 15);
+        proposalAtApprovalMinute.setStartTime("09:30 AM");
+        proposalAtApprovalMinute.setEndTime("10:15 AM");
+        proposalAtApprovalMinute.setAssignedTrainId("TS-03");
+        proposalAtApprovalMinute.setStatus(TripStatus.PROPOSED);
 
         ScheduleTrip futureProposal = new ScheduleTrip();
         futureProposal.setId("TR-FUT");
@@ -172,7 +188,7 @@ class ScheduleLifecycleAuditTest {
         ts02.setId("TS-02");
         ts02.setTrainNumber("KMRL-02");
         ts02.setStatus("STANDBY");
-        when(repo.findByServiceDate(today)).thenReturn(List.of(pastProposal, futureProposal));
+        when(repo.findByServiceDate(today)).thenReturn(List.of(pastProposal, proposalAtApprovalMinute, futureProposal));
         when(repo.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
         when(fleet.getAvailableTrains()).thenReturn(List.of(ts02));
         when(fleet.checkTrainAvailability(anyString(), anyString(), anyString(), any(), eq(today))).thenReturn(true);
@@ -185,6 +201,8 @@ class ScheduleLifecycleAuditTest {
         int approvedCount = service.approveDaySchedule(today);
         assertEquals(1, approvedCount);
         assertEquals(TripStatus.MISSED, pastProposal.getStatus());
+        assertEquals(TripStatus.MISSED, proposalAtApprovalMinute.getStatus(),
+                "A departure in the current minute is already past when SADA approves at :30 seconds.");
         assertEquals(TripStatus.PLANNED, futureProposal.getStatus());
     }
 
