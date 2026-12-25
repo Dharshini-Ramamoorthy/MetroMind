@@ -131,27 +131,20 @@ public class DynamicScheduleEngine {
         List<ScheduleTrip> todaysTrips = tripRepository.findByServiceDate(today);
         if (todaysTrips == null || todaysTrips.isEmpty()) return;
 
-        List<TrainAssetDto> standbyTrains = null;
-        try {
-            standbyTrains = fleetClient.getStandbyTrains();
-        } catch (Exception e) {
-            log.warn("Could not fetch standby trains for dynamic evaluation: {}", e.getMessage());
-        }
-
         for (ScheduleTrip trip : todaysTrips) {
             TripStatus status = trip.getStatus();
+
+            // Approval is not dispatch. A planned trip that reaches its departure
+            // time without an explicit operational dispatch must be marked MISSED.
+            // Never auto-dispatch a train merely because its timetable start arrived.
             if ((status == TripStatus.PLANNED || status == TripStatus.AWAITING_REPLACEMENT)
-                    && currentMinutes >= trip.getStartMinutes()
-                    && currentMinutes < trip.getEndMinutes()) {
-                handleAutoDispatch(trip, standbyTrains, todaysTrips);
-            } else if ((status == TripStatus.PLANNED || status == TripStatus.AWAITING_REPLACEMENT)
-                    && currentMinutes >= trip.getEndMinutes()) {
+                    && currentMinutes >= trip.getStartMinutes()) {
                 handleMissed(trip);
             } else if ((status == TripStatus.ACTIVE || status == TripStatus.DELAYED)
                     && trip.getActualEndMinutes() != null
                     && currentMinutes >= trip.getActualEndMinutes()) {
-                // Do not mark a train trip COMPLETED from its timetable estimate.
-                // Completion requires an actual end-time confirmation from operations.
+                // Completion still depends on the recorded actual end time, not
+                // the timetable's estimated end time.
                 handleAutoComplete(trip);
             }
         }
