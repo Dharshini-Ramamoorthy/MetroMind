@@ -692,18 +692,18 @@ public class ScheduleService {
 
             // Fleet state is changed by dispatch and withdrawal, not by schedule generation.
 
-            List<ScheduleTrip> finalTrips = new ArrayList<>(preservedTrips);
-            finalTrips.addAll(newTrips);
-
-            log.info("Generated {} operational trips for {} (peak-fleet={}, yard-reserve={}, preserved={}).",
+            log.info("Generated {} NEW future PROPOSED trips for {} (peak-fleet={}, yard-reserve={}, historical/operational trips preserved={}).",
                     newTrips.size(), serviceDate, peakFleetCount, reserveCount, preservedTrips.size());
 
             t = System.currentTimeMillis();
-            pushBatchApprovalTask(serviceDate, finalTrips.size(), triggeredBy, forecastFallbackActive);
+            // Approval task counts only this generation batch, never preserved history.
+            pushBatchApprovalTask(serviceDate, newTrips.size(), triggeredBy, forecastFallbackActive);
             log.info("APPROVER TIME = {} ms", System.currentTimeMillis() - t);
 
             log.info("TOTAL GENERATION TIME = {} ms", System.currentTimeMillis() - totalStart);
-            return finalTrips;
+            // Return only newly generated proposals. Preserved COMPLETED/ACTIVE/etc.
+            // records remain stored as history but are not reported as newly generated.
+            return newTrips;
         } finally {
             scheduleLock.unlock();
         }
