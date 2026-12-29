@@ -113,10 +113,8 @@ public class UserServiceImpl implements UserService {
             throw new RuntimeException(UserConstants.ERR_EMAIL_TAKEN);
         }
 
-        Optional<PendingRegistration> existingOpt = pendingRegistrationRepository.findByUsername(username);
-        if (existingOpt.isEmpty()) {
-            existingOpt = pendingRegistrationRepository.findByEmail(email);
-        }
+        Optional<PendingRegistration> usernameRegistration = pendingRegistrationRepository.findByUsername(username);
+        Optional<PendingRegistration> emailRegistration = pendingRegistrationRepository.findByEmail(email);
         if (emailRegistration.isPresent()
                 && !emailRegistration.get().getUsername().equalsIgnoreCase(username)) {
             throw new RuntimeException(UserConstants.ERR_EMAIL_TAKEN);

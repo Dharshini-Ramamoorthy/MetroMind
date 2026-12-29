@@ -207,7 +207,7 @@ class ScheduleLifecycleAuditTest {
     }
 
     @Test
-    void plannedTripBecomesMissedAtDepartureWithoutDispatchAndActiveTripNeverAutoCompletes() {
+    void plannedTripAutomaticallyActivatesAtDepartureAndActiveTripCompletesAtEnd() {
         LocalDate date = LocalDate.now(TimeUtil.KOLKATA);
         setFixedKolkataTime(date, 10, 0);
         String today = TimeUtil.today();
@@ -215,42 +215,58 @@ class ScheduleLifecycleAuditTest {
         ScheduleTrip plannedAt10 = new ScheduleTrip();
         plannedAt10.setId("TR-P10");
         plannedAt10.setTripCode("RUN-1000");
+        plannedAt10.setRouteName("Aluva to Thrippunithura");
         plannedAt10.setServiceDate(today);
         plannedAt10.setStartMinutes(10 * 60);
         plannedAt10.setEndMinutes(10 * 60 + 45);
+        plannedAt10.setStartTime("10:00 AM");
+        plannedAt10.setEndTime("10:45 AM");
         plannedAt10.setStatus(TripStatus.PLANNED);
         plannedAt10.setAssignedTrainId("TS-01");
+        plannedAt10.setAssignedTrainName("KMRL-01");
 
         ScheduleTrip activePastEnd = new ScheduleTrip();
         activePastEnd.setId("TR-ACT");
         activePastEnd.setTripCode("RUN-0900");
+        activePastEnd.setRouteName("Thrippunithura to Aluva");
         activePastEnd.setServiceDate(today);
         activePastEnd.setStartMinutes(9 * 60);
         activePastEnd.setEndMinutes(9 * 60 + 45);
-        activePastEnd.setActualEndMinutes(9 * 60 + 45);
         activePastEnd.setStatus(TripStatus.ACTIVE);
         activePastEnd.setAssignedTrainId("TS-02");
+        activePastEnd.setAssignedTrainName("KMRL-02");
 
         ScheduleTripRepository repo = mock(ScheduleTripRepository.class);
         ResilientFleetClient fleet = mock(ResilientFleetClient.class);
+        ResilientMaintenanceClient maintenance = mock(ResilientMaintenanceClient.class);
         MongoTemplate mongo = mock(MongoTemplate.class);
+
         when(repo.findByServiceDate(today)).thenReturn(List.of(plannedAt10, activePastEnd));
+        when(maintenance.hasOpenTicket(anyString(), anyString(), eq(today))).thenReturn(false);
+        when(fleet.checkTrainAvailability("TS-01", "10:00 AM", "10:45 AM", "TR-P10", today)).thenReturn(true);
+        when(fleet.updateTrainStatus("TS-01", "IN_SERVICE")).thenReturn(true);
+        when(fleet.updateTrainStatus("TS-02", "STANDBY")).thenReturn(true);
         when(mongo.findAndModify(any(Query.class), any(Update.class),
                 any(FindAndModifyOptions.class), eq(ScheduleTrip.class)))
                 .thenReturn(plannedAt10)
-                .thenReturn(null);
+                .thenReturn(activePastEnd);
 
         DynamicScheduleEngine engine = new DynamicScheduleEngine(
-                repo, fleet, mock(ResilientMaintenanceClient.class), buildValidator(), mongo);
+                repo, fleet, maintenance, buildValidator(), mongo);
 
         engine.evaluateDynamicTrips();
-        assertEquals(TripStatus.MISSED, plannedAt10.getStatus());
-        assertEquals(TripStatus.ACTIVE, activePastEnd.getStatus());
-        verify(fleet, never()).updateTrainStatus(anyString(), anyString());
 
-        // Repeated execution must not emit duplicate transitions
+        assertEquals(TripStatus.ACTIVE, plannedAt10.getStatus(),
+                "A planned trip must automatically become ACTIVE at departure.");
+        assertEquals(TripStatus.COMPLETED, activePastEnd.getStatus(),
+                "An active trip must automatically become COMPLETED at its scheduled end.");
+        verify(fleet).updateTrainStatus("TS-01", "IN_SERVICE");
+        verify(fleet).assignTrainDuty("TS-01", "RUN-1000", "Aluva to Thrippunithura");
+        verify(fleet).updateTrainStatus("TS-02", "STANDBY");
+
+        // Repeated polling must not duplicate already-claimed transitions.
         engine.evaluateDynamicTrips();
-        verify(mongo, times(1)).findAndModify(any(Query.class), any(Update.class),
+        verify(mongo, times(2)).findAndModify(any(Query.class), any(Update.class),
                 any(FindAndModifyOptions.class), eq(ScheduleTrip.class));
     }
 
@@ -316,17 +332,17 @@ class ScheduleLifecycleAuditTest {
     }
 
     @Test
-    void restartReconciliationMarksUndispatchedMissedAndNeverCompletesActiveTrips() {
+    void restartDoesNotMarkElapsedPlannedTripsMissedBeforeLifecycleSchedulerRuns() {
         LocalDate date = LocalDate.now(TimeUtil.KOLKATA);
         setFixedKolkataTime(date, 11, 0);
         String today = TimeUtil.today();
 
-        ScheduleTrip undispatched = new ScheduleTrip();
-        undispatched.setId("TR-U1");
-        undispatched.setServiceDate(today);
-        undispatched.setStartMinutes(10 * 60);
-        undispatched.setEndMinutes(10 * 60 + 45);
-        undispatched.setStatus(TripStatus.PLANNED);
+        ScheduleTrip elapsedPlanned = new ScheduleTrip();
+        elapsedPlanned.setId("TR-U1");
+        elapsedPlanned.setServiceDate(today);
+        elapsedPlanned.setStartMinutes(10 * 60);
+        elapsedPlanned.setEndMinutes(10 * 60 + 45);
+        elapsedPlanned.setStatus(TripStatus.PLANNED);
 
         ScheduleTrip active = new ScheduleTrip();
         active.setId("TR-A1");
@@ -336,13 +352,14 @@ class ScheduleLifecycleAuditTest {
         active.setStatus(TripStatus.ACTIVE);
 
         ScheduleTripRepository repo = mock(ScheduleTripRepository.class);
-        when(repo.findByServiceDate(today)).thenReturn(List.of(undispatched, active));
-        when(repo.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.findByServiceDate(today)).thenReturn(List.of(elapsedPlanned, active));
 
         DataInitializerService initializer = new DataInitializerService(repo);
         initializer.run();
 
-        assertEquals(TripStatus.MISSED, undispatched.getStatus());
+        assertEquals(TripStatus.PLANNED, elapsedPlanned.getStatus(),
+                "Startup must leave lifecycle transitions to the scheduled evaluator.");
         assertEquals(TripStatus.ACTIVE, active.getStatus());
+        verify(repo, never()).saveAll(anyList());
     }
 }
